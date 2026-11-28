@@ -34,6 +34,13 @@ fn first_value(node: &Value) -> Option<&Value> {
     node["VALUE"].as_array()?.first()
 }
 
+/// The id in VRChat's `/avatar/change` node.
+pub fn avatar_change_id(json: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(json).ok()?;
+    let id = v.get("VALUE")?.get(0)?.as_str()?;
+    id.starts_with("avtr_").then(|| id.to_owned())
+}
+
 /// The OSCQuery `/avatar` node (GET http://<vrchat>/avatar).
 pub fn oscquery_avatar(json: &str) -> Option<Avatar> {
     let root: Value = serde_json::from_str(json).ok()?;
@@ -173,5 +180,16 @@ mod tests {
         assert_eq!(h["OSC_PORT"], 50123);
         let r: Value = serde_json::from_str(&root_node()).unwrap();
         assert_eq!(r["CONTENTS"]["avatar"]["CONTENTS"]["change"]["TYPE"], "s");
+    }
+
+    #[test]
+    fn avatar_change_id_reads_vrchats_node() {
+        let j = r#"{"DESCRIPTION":"Avatar ID","FULL_PATH":"/avatar/change","ACCESS":3,"TYPE":"s","VALUE":["avtr_ec3023af-d967-4e61-986b-fa1a7e5ae3c3"]}"#;
+        assert_eq!(
+            avatar_change_id(j).as_deref(),
+            Some("avtr_ec3023af-d967-4e61-986b-fa1a7e5ae3c3")
+        );
+        assert_eq!(avatar_change_id(r#"{"VALUE":[""]}"#), None);
+        assert_eq!(avatar_change_id("404"), None);
     }
 }

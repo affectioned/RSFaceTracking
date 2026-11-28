@@ -1305,6 +1305,10 @@ impl OpenVr {
                     code: r as u32,
                 });
             }
+            // Started by hand before SteamVR knew the manifest, we'd stay
+            // "system.generated.<exe>" (no icon in the dashboard): claim
+            // our key. Harmless when SteamVR launched us.
+            let _ = (t.IdentifyApplication)(std::process::id(), key.as_ptr());
             if !was_installed {
                 let r = (t.SetApplicationAutoLaunch)(key.as_ptr(), true);
                 if r != sys::EVRApplicationError_None {

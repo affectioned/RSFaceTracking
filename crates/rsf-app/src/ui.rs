@@ -279,6 +279,20 @@ fn draw_eye(p: &egui::Painter, area: egui::Rect, e: &Eye, widen: f32, live: bool
     let half_h = half_w * 0.55 * open;
     let color = if live { ACCENT } else { FG_FAINT };
     let n = 24;
+    // Nearly shut: draw a closed lid (a soft downward curve), not a
+    // flat outline across the eye (tester: "a straight pink line").
+    if open < 0.12 {
+        let sag = half_w * 0.18;
+        let lid: Vec<egui::Pos2> = (0..=n)
+            .map(|i| {
+                let t = i as f32 / n as f32;
+                let x = -half_w * 0.85 + 1.7 * half_w * t;
+                c + egui::vec2(x, (1.0 - (2.0 * t - 1.0).powi(2)) * sag)
+            })
+            .collect();
+        p.add(egui::Shape::line(lid, egui::Stroke::new(3.0_f32, color)));
+        return;
+    }
     let mut pts = Vec::with_capacity(n * 2);
     for i in 0..=n {
         let t = i as f32 / n as f32;
@@ -327,6 +341,14 @@ fn sources_page(ui: &mut egui::Ui, s: &mut Settings, st: &Status) {
                 ui.add(egui::DragValue::new(&mut s.sources.babble_port).clamp_range(1024..=65535));
             });
             note(ui, "Desktop Baballonia, or the Frame's \"Babble OSC\" output.");
+        });
+        card(&mut c[1], icons::EYE, "Smoothing", |ui| {
+            ui.horizontal(|ui| {
+                for l in rsf_core::smooth::Smoothing::ALL {
+                    ui.selectable_value(&mut s.smoothing, l, l.label());
+                }
+            });
+            note(ui, "Calms the tracker's jitter so your eyes rest like real ones; quick glances still land fast. Natural suits most people.");
         });
         card(&mut c[1], icons::HEADSET, "Bigscreen Beyond 2e", |ui| {
             let r = ui.checkbox(&mut s.sources.beyond, "Beyond eye tracking");

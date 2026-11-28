@@ -33,6 +33,8 @@ pub struct Settings {
     pub sources: Sources,
     /// VRChat's OSC input port.
     pub vrchat_port: u16,
+    /// Eye smoothing (One Euro filter).
+    pub smoothing: rsf_core::smooth::Smoothing,
 }
 
 impl Default for Settings {
@@ -40,6 +42,7 @@ impl Default for Settings {
         Settings {
             sources: Sources::default(),
             vrchat_port: 9000,
+            smoothing: Default::default(),
         }
     }
 }

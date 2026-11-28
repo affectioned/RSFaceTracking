@@ -92,8 +92,16 @@ fn run(settings: Settings, status: Shared, stop: Arc<AtomicBool>) {
     let mid = format!("rsft-{:08x}", std::process::id());
     let mut link = bfr::Link::new(mid, "RSFaceTracking");
     let mut bridge = Bridge::default();
+    bridge.smoother = rsf_core::smooth::EyeSmoother::new(settings.smoothing);
     let (avatar_tx, avatar_rx) = mpsc::channel::<Avatar>();
+    // Polling VRChat for the avatar id: answers, one poll at a time.
+    let (id_tx, id_rx) = mpsc::channel::<String>();
+    let polling = Arc::new(AtomicBool::new(false));
+    let mut last_poll = Instant::now() - Duration::from_secs(10);
+    // The avatar we last asked for, and when (a failed read retries).
+    let mut asked: Option<(String, Instant)> = None;
     let mut found_vrchat = false;
+    let mut last_live = None;
     let mut last_config_check = Instant::now() - Duration::from_secs(10);
     let mut last_query = Instant::now() - Duration::from_secs(10);
     let t0 = Instant::now();
@@ -167,6 +175,30 @@ fn run(settings: Settings, status: Shared, stop: Arc<AtomicBool>) {
             }
         }
         let vrchat_at = oscq.as_ref().and_then(|q| q.vrchat());
+        if let Some(at) = vrchat_at {
+            if last_poll.elapsed() > Duration::from_secs(3) && !polling.swap(true, Ordering::AcqRel)
+            {
+                last_poll = Instant::now();
+                let (tx, busy) = (id_tx.clone(), polling.clone());
+                std::thread::spawn(move || {
+                    if let Ok(id) = rsf_vrchat::current_avatar_id(at) {
+                        let _ = tx.send(id);
+                    }
+                    busy.store(false, Ordering::Release);
+                });
+            }
+        }
+        while let Ok(id) = id_rx.try_recv() {
+            let have = bridge.avatar.as_ref().is_some_and(|a| a.id == id);
+            let pending = asked
+                .as_ref()
+                .is_some_and(|(a, t)| *a == id && t.elapsed() < Duration::from_secs(10));
+            if !have && !pending {
+                info!("VRChat is on avatar {id}: reading it");
+                asked = Some((id.clone(), Instant::now()));
+                start_fetch(vrchat_at, config_dir.clone(), Some(id), &avatar_tx);
+            }
+        }
         if vrchat_at.is_some() != found_vrchat {
             found_vrchat = vrchat_at.is_some();
             if found_vrchat {
@@ -194,8 +226,16 @@ fn run(settings: Settings, status: Shared, stop: Arc<AtomicBool>) {
             let _ = out.send_to(&packet, vrchat_out);
         }
 
+        let live = bridge.live_source(now);
+        if live != last_live {
+            match live {
+                Some(src) => info!("eye data flowing from {src:?}"),
+                None => info!("no eye data (tracker quiet)"),
+            }
+            last_live = live;
+        }
         if let Ok(mut st) = status.lock() {
-            st.source = bridge.live_source(now);
+            st.source = live;
             st.frame = link.session.as_ref().map(|s| s.name.clone());
             st.vrchat = found_vrchat;
             st.avatar = bridge.avatar.as_ref().map(|a| {

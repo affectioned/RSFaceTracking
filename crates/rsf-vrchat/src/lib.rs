@@ -90,6 +90,14 @@ pub fn fetch_avatar(vrchat: SocketAddr) -> Result<Avatar> {
     Err(anyhow!("the avatar kept changing while it was read"))
 }
 
+/// The id of the avatar VRChat has on now (`/avatar/change`). Cheap:
+/// polled every few seconds, because VRChat doesn't always send us
+/// `/avatar/change` (tester: stuck on an avatar from hours before).
+pub fn current_avatar_id(vrchat: SocketAddr) -> Result<String> {
+    parse::avatar_change_id(&http_get(vrchat, "/avatar/change")?)
+        .ok_or_else(|| anyhow!("unreadable /avatar/change"))
+}
+
 /// Serve our OSCQuery answers on a random local port.
 fn serve_oscquery(name: String, osc_port: u16) -> Result<u16> {
     let l = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;

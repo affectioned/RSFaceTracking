@@ -38,6 +38,8 @@ pub struct Bridge {
     pub afk: bool,
     /// The source that last sent eye data, and when.
     pub source: Option<(Source, f64)>,
+    /// Calms the raw samples before they reach VRChat.
+    pub smoother: crate::smooth::EyeSmoother,
 }
 
 impl std::fmt::Debug for Plan {
@@ -102,7 +104,8 @@ impl Bridge {
         if self.afk {
             return plan.frame(&Tracking::default(), &mut self.pupils);
         }
-        plan.frame(&self.tracking, &mut self.pupils)
+        let calm = self.smoother.apply(&self.tracking, now);
+        plan.frame(&calm, &mut self.pupils)
     }
 }
 

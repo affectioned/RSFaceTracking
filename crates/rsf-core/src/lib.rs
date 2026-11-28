@@ -7,4 +7,5 @@ pub mod beyond;
 pub mod bfr;
 pub mod bridge;
 pub mod params;
+pub mod smooth;
 pub mod tracking;

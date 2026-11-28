@@ -11,6 +11,7 @@ mod engine;
 mod gpu;
 mod memmap;
 mod settings;
+mod steady;
 mod theme;
 mod ui;
 mod vr;
@@ -103,7 +104,8 @@ fn init_logging() {
     let dir = Settings::dir();
     let _ = std::fs::create_dir_all(&dir);
     let file = std::fs::File::create(dir.join("rsfacetracking.log")).ok();
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    let filter = EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| EnvFilter::new("info,wgpu_core=warn,wgpu_hal=warn,naga=warn"));
     let reg = tracing_subscriber::registry()
         .with(filter)
         .with(fmt::layer().with_writer(std::io::stderr));

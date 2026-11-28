@@ -33,6 +33,7 @@ fn register(vr: &OpenVr, dir: &Path) {
             "binary_path_windows": exe.to_string_lossy(),
             "arguments": "",
             "is_dashboard_overlay": true,
+            "image_path": dir.join("icon.png").to_string_lossy(),
             "strings": { "en_us": {
                 "name": "RSFaceTracking",
                 "description": "Eye and face tracking for VRChat"
@@ -82,16 +83,30 @@ pub fn run(
     let pts = panel.points();
     overlay.set_width(dash, 2.4)?;
     overlay.set_mouse_input(dash, pts.x, pts.y)?;
-    if let Err(e) = overlay.set_from_file(thumb, &dir.join("icon.png")) {
-        warn!("dashboard icon: {e}");
-    }
+    // SteamVR sometimes refuses the icon right after registering
+    // (RequestFailed): a "?" in the dashboard. Retry for a while.
+    let icon_path = dir.join("icon.png");
+    let mut icon_tries = 0u32;
+    let mut icon_ok = false;
+    let mut icon_at = Instant::now();
 
     let mut page = Page::default();
     let t0 = Instant::now();
     let mut dashboard_open = overlay.is_dashboard_visible();
     let mut pending: Vec<egui::Event> = Vec::new();
+    // Laser wobble must not turn clicks into drags.
+    let mut steady = crate::steady::Steady::default();
     let mut last_draw = Instant::now() - Duration::from_secs(1);
     loop {
+        if !icon_ok && icon_tries < 30 && icon_at <= Instant::now() {
+            icon_tries += 1;
+            match overlay.set_from_file(thumb, &icon_path) {
+                Ok(()) => icon_ok = true,
+                Err(e) if icon_tries == 1 || icon_tries == 30 => warn!("dashboard icon: {e}"),
+                Err(_) => {}
+            }
+            icon_at = Instant::now() + Duration::from_secs(2);
+        }
         let ev = system.poll_events();
         if ev.quit {
             info!("SteamVR is closing");
@@ -104,14 +119,9 @@ pub fn run(
             use rsf_openvr::MouseKind as K;
             let pos = egui::pos2(e.x, e.y);
             match e.kind {
-                K::Move => pending.push(egui::Event::PointerMoved(pos)),
-                K::Down | K::Up => pending.push(egui::Event::PointerButton {
-                    pos,
-                    button: egui::PointerButton::Primary,
-                    pressed: e.kind == K::Down,
-                    modifiers: Default::default(),
-                }),
-                K::Leave => pending.push(egui::Event::PointerGone),
+                K::Move => pending.extend(steady.on_move(pos)),
+                K::Down | K::Up => pending.extend(steady.on_button(pos, e.kind == K::Down)),
+                K::Leave => pending.push(steady.on_leave()),
                 K::Scroll(dx, dy) => pending.push(egui::Event::Scroll(egui::vec2(dx, dy) * 40.0)),
                 K::Enter => {}
             }

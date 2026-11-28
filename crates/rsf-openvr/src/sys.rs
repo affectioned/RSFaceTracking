@@ -442,7 +442,12 @@ pub struct IVRApplicationsFnTable {
     ) -> EVRApplicationError, // 0
     pub _pad_00: [*const c_void; 1], // 1 RemoveApplicationManifest
     pub IsApplicationInstalled: unsafe extern "system" fn(pchAppKey: *const c_char) -> bool, // 2
-    pub _pad_01: [*const c_void; 14], // 3..=16: enumerate, launch, properties
+    pub _pad_01: [*const c_void; 8], // 3..=10: enumerate, launch
+    pub IdentifyApplication: unsafe extern "system" fn(
+        unProcessId: u32,
+        pchAppKey: *const c_char,
+    ) -> EVRApplicationError, // 11
+    pub _pad_02: [*const c_void; 5], // 12..=16: process id, properties
     pub SetApplicationAutoLaunch: unsafe extern "system" fn(
         pchAppKey: *const c_char,
         bAutoLaunch: bool,
@@ -453,6 +458,7 @@ pub struct IVRApplicationsFnTable {
 const _: () = {
     const P: usize = std::mem::size_of::<*const c_void>();
     assert!(std::mem::offset_of!(IVRApplicationsFnTable, IsApplicationInstalled) == 2 * P);
+    assert!(std::mem::offset_of!(IVRApplicationsFnTable, IdentifyApplication) == 11 * P);
     assert!(std::mem::offset_of!(IVRApplicationsFnTable, SetApplicationAutoLaunch) == 17 * P);
     assert!(std::mem::offset_of!(IVRApplicationsFnTable, GetApplicationAutoLaunch) == 18 * P);
 };
