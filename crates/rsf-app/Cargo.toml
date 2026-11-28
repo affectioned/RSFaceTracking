@@ -1,0 +1,39 @@
+[package]
+name = "rsf-app"
+version.workspace = true
+publish.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "rsfacetracking"
+path = "src/main.rs"
+
+[features]
+# Steam build (later).
+steam = []
+
+[dependencies]
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+egui.workspace = true
+egui-wgpu.workspace = true
+egui_extras.workspace = true
+wgpu.workspace = true
+pollster.workspace = true
+png = "0.17"
+rsf-osc.workspace = true
+rsf-core.workspace = true
+rsf-vrchat.workspace = true
+rsf-openvr.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+wgpu-hal = { version = "0.19", features = ["dx12"] }
+d3d12 = "0.19"
+winapi = { version = "0.3", features = ["d3d12", "dxgi", "dxgitype", "dxgiformat", "unknwnbase"] }
+windows = { workspace = true, features = ["Win32_System_Threading", "Win32_Security", "Win32_System_Memory"] }

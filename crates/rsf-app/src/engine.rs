@@ -1,0 +1,264 @@
+//! The bridge thread: owns the sockets, reads the trackers, talks to
+//! VRChat, 100 times a second. The UI only reads [`Status`].
+
+use crate::settings::Settings;
+use rsf_core::avatar::Avatar;
+use rsf_core::bfr;
+use rsf_core::bridge::{Bridge, Source};
+use rsf_core::tracking::Tracking;
+use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tracing::{info, warn};
+
+/// What the UI shows.
+#[derive(Clone, Debug, Default)]
+pub struct Status {
+    pub source: Option<Source>,
+    /// The Steam Frame's name while its link is up.
+    pub frame: Option<String>,
+    /// VRChat's OSCQuery was found.
+    pub vrchat: bool,
+    pub avatar: Option<String>,
+    pub mode: Option<&'static str>,
+    pub driven: usize,
+    pub afk: bool,
+    pub tracking: Tracking,
+    /// Things the user should fix ("port 6767 is taken: is VRCFaceTracking running?").
+    pub problems: Vec<String>,
+}
+
+pub type Shared = Arc<Mutex<Status>>;
+
+fn bind(port: u16, what: &str, problems: &mut Vec<String>) -> Option<UdpSocket> {
+    match UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port)) {
+        Ok(s) => {
+            let _ = s.set_nonblocking(true);
+            Some(s)
+        }
+        Err(e) => {
+            warn!("{what}: binding UDP {port}: {e}");
+            problems.push(format!(
+                "{what}: port {port} is taken (is VRCFaceTracking still running?)"
+            ));
+            None
+        }
+    }
+}
+
+/// Start the bridge on its own thread. Stops when `stop` is set.
+pub fn spawn(
+    settings: Settings,
+    status: Shared,
+    stop: Arc<AtomicBool>,
+) -> std::thread::JoinHandle<()> {
+    std::thread::Builder::new()
+        .name("bridge".into())
+        .spawn(move || run(settings, status, stop))
+        .expect("spawning the bridge thread")
+}
+
+fn run(settings: Settings, status: Shared, stop: Arc<AtomicBool>) {
+    let mut problems = Vec::new();
+    let frame_sock = settings
+        .sources
+        .frame
+        .then(|| bind(bfr::PORT, "Steam Frame link", &mut problems))
+        .flatten();
+    if let Some(s) = &frame_sock {
+        let _ = s.set_broadcast(true);
+    }
+    let babble_sock = settings
+        .sources
+        .babble_osc
+        .then(|| bind(settings.sources.babble_port, "Babble OSC", &mut problems))
+        .flatten();
+    let vrchat_in = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).ok();
+    if let Some(s) = &vrchat_in {
+        let _ = s.set_nonblocking(true);
+    }
+    let out = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("a local UDP socket");
+    let vrchat_out = SocketAddr::from((Ipv4Addr::LOCALHOST, settings.vrchat_port));
+    let oscq = vrchat_in.as_ref().and_then(|s| {
+        rsf_vrchat::OscQuery::start(s.local_addr().ok()?.port())
+            .map_err(|e| warn!("OSCQuery: {e:#}"))
+            .ok()
+    });
+    let config_dir = rsf_vrchat::config_dir();
+    let mut beyond = crate::memmap::Beyond::default();
+
+    let mid = format!("rsft-{:08x}", std::process::id());
+    let mut link = bfr::Link::new(mid, "RSFaceTracking");
+    let mut bridge = Bridge::default();
+    let (avatar_tx, avatar_rx) = mpsc::channel::<Avatar>();
+    let mut found_vrchat = false;
+    let mut last_config_check = Instant::now() - Duration::from_secs(10);
+    let mut last_query = Instant::now() - Duration::from_secs(10);
+    let t0 = Instant::now();
+    let mut buf = vec![0u8; 65536];
+    info!(
+        "bridge running: Frame link {}, Babble OSC {}, Beyond {}",
+        frame_sock.is_some(),
+        babble_sock.is_some(),
+        settings.sources.beyond
+    );
+
+    while !stop.load(Ordering::Relaxed) {
+        let tick_start = Instant::now();
+        let now = t0.elapsed().as_secs_f64();
+
+        // ── Steam Frame (Babble Frame Runtime link).
+        if let Some(s) = &frame_sock {
+            if link.session.is_none() && last_query.elapsed() > Duration::from_secs(5) {
+                last_query = Instant::now();
+                let _ = s.send_to(&link.query(), (Ipv4Addr::BROADCAST, bfr::PORT));
+            }
+            while let Ok((n, from)) = s.recv_from(&mut buf) {
+                let step = link.on_datagram(from, &buf[..n], now);
+                for (to, bytes) in &step.replies {
+                    let _ = s.send_to(bytes, to);
+                }
+                if let Some(name) = &step.connected {
+                    info!("Steam Frame connected: {name}");
+                }
+                apply_babble(&mut bridge, Source::Frame, &step.data, now);
+                if step.ended {
+                    info!("Steam Frame link ended");
+                }
+            }
+            if link.tick(now).ended {
+                info!("Steam Frame went quiet");
+            }
+        }
+
+        // ── Babble OSC (desktop Baballonia, or the Frame's OSC output).
+        if let Some(s) = &babble_sock {
+            while let Ok((n, _)) = s.recv_from(&mut buf) {
+                let msgs = rsf_osc::decode(&buf[..n]);
+                apply_babble(&mut bridge, Source::BabbleOsc, &msgs, now);
+            }
+        }
+
+        // ── Bigscreen Beyond 2e (shared memory).
+        if settings.sources.beyond {
+            if let Some(block) = beyond.read(now) {
+                if rsf_core::beyond::apply(&mut bridge.tracking, &block) {
+                    bridge.eyes_from(Source::Beyond, now);
+                }
+            }
+        }
+
+        // ── VRChat: who's the avatar?
+        if let Some(s) = &vrchat_in {
+            while let Ok((n, _)) = s.recv_from(&mut buf) {
+                for m in rsf_osc::decode(&buf[..n]) {
+                    if let Some(id) = bridge.from_vrchat(&m) {
+                        info!("avatar changed to {id}");
+                        start_fetch(
+                            oscq.as_ref().and_then(|q| q.vrchat()),
+                            config_dir.clone(),
+                            Some(id),
+                            &avatar_tx,
+                        );
+                    }
+                }
+            }
+        }
+        let vrchat_at = oscq.as_ref().and_then(|q| q.vrchat());
+        if vrchat_at.is_some() != found_vrchat {
+            found_vrchat = vrchat_at.is_some();
+            if found_vrchat {
+                start_fetch(vrchat_at, config_dir.clone(), None, &avatar_tx);
+            }
+        }
+        // No OSCQuery: follow the avatar config file VRChat wrote last.
+        if !found_vrchat && last_config_check.elapsed() > Duration::from_secs(3) {
+            last_config_check = Instant::now();
+            if let Some(dir) = &config_dir {
+                if let Some(a) = rsf_vrchat::config_avatar(dir, None) {
+                    if bridge.avatar.as_ref().map(|b| &b.id) != Some(&a.id) {
+                        bridge.set_avatar(a);
+                    }
+                }
+            }
+        }
+        while let Ok(a) = avatar_rx.try_recv() {
+            bridge.set_avatar(a);
+        }
+
+        // ── Out to VRChat.
+        let msgs = bridge.tick(now);
+        for packet in rsf_osc::encode_bundles(&msgs, 1400) {
+            let _ = out.send_to(&packet, vrchat_out);
+        }
+
+        if let Ok(mut st) = status.lock() {
+            st.source = bridge.live_source(now);
+            st.frame = link.session.as_ref().map(|s| s.name.clone());
+            st.vrchat = found_vrchat;
+            st.avatar = bridge.avatar.as_ref().map(|a| {
+                if a.name.is_empty() {
+                    a.id.clone()
+                } else {
+                    a.name.clone()
+                }
+            });
+            st.mode = bridge.plan().map(|p| p.mode());
+            st.driven = bridge.plan().map(|p| p.driven()).unwrap_or(0);
+            st.afk = bridge.afk;
+            st.tracking = bridge.tracking.clone();
+            st.problems = problems.clone();
+        }
+
+        // 100 Hz.
+        if let Some(rest) = Duration::from_millis(10).checked_sub(tick_start.elapsed()) {
+            std::thread::sleep(rest);
+        }
+    }
+
+    if let (Some(s), true) = (&frame_sock, link.session.is_some()) {
+        let _ = s.send_to(&link.bye(), (Ipv4Addr::BROADCAST, bfr::PORT));
+    }
+    if let Some(q) = oscq {
+        q.shutdown();
+    }
+    info!("bridge stopped");
+}
+
+fn apply_babble(bridge: &mut Bridge, source: Source, msgs: &[rsf_osc::Message], now: f64) {
+    let mut any = false;
+    for m in msgs {
+        any |= rsf_core::babble::apply(&mut bridge.tracking, m).eyes;
+    }
+    if any {
+        bridge.eyes_from(source, now);
+    }
+}
+
+/// Read an avatar in the background (HTTP can take a moment).
+fn start_fetch(
+    vrchat: Option<SocketAddr>,
+    config_dir: Option<std::path::PathBuf>,
+    id: Option<String>,
+    tx: &mpsc::Sender<Avatar>,
+) {
+    let tx = tx.clone();
+    std::thread::spawn(move || {
+        let got = match vrchat {
+            Some(at) => rsf_vrchat::fetch_avatar(at)
+                .map_err(|e| warn!("reading the avatar over OSCQuery: {e:#}"))
+                .ok(),
+            None => None,
+        };
+        let got = got.or_else(|| {
+            config_dir
+                .as_deref()
+                .and_then(|d| rsf_vrchat::config_avatar(d, id.as_deref()))
+        });
+        if let Some(a) = got {
+            let _ = tx.send(a);
+        }
+    });
+}

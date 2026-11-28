@@ -1,0 +1,192 @@
+//! RSFaceTracking: eye and face tracking for VRChat. A small, private
+//! replacement for VRCFaceTracking, in the RS family.
+//!
+//! - no flags: bridge trackers to VRChat; with SteamVR running, also a
+//!   tab in the SteamVR dashboard (it starts and quits with SteamVR).
+//! - `--screenshot <dir>`: render the dashboard tabs to 1920 × 1080 PNGs.
+
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+mod engine;
+mod gpu;
+mod memmap;
+mod settings;
+mod theme;
+mod ui;
+mod vr;
+
+use anyhow::{Context, Result};
+use settings::Settings;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    init_logging();
+    let r = match args.first().map(String::as_str) {
+        Some("--screenshot") => screenshots(Path::new(
+            args.get(1).map(String::as_str).unwrap_or("screenshots"),
+        )),
+        Some("--version") => {
+            println!("rsfacetracking {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
+        _ => run(),
+    };
+    if let Err(e) = r {
+        tracing::error!("{e:#}");
+        std::process::exit(1);
+    }
+}
+
+/// The bridge thread, restartable with new settings.
+struct Running {
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Running {
+    fn start(s: &Settings, status: &engine::Shared) -> Running {
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread = engine::spawn(s.clone(), status.clone(), stop.clone());
+        Running {
+            stop,
+            thread: Some(thread),
+        }
+    }
+
+    fn stop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+fn run() -> Result<()> {
+    let Some(_one) = single_instance() else {
+        tracing::info!("already running");
+        return Ok(());
+    };
+    let path = Settings::path();
+    let s = Settings::load(&path);
+    tracing::info!(
+        "RSFaceTracking {} starting; settings {}",
+        env!("CARGO_PKG_VERSION"),
+        path.display()
+    );
+    let status: engine::Shared = Arc::new(Mutex::new(engine::Status::default()));
+    let mut bridge = Running::start(&s, &status);
+    // With SteamVR: the dashboard tab, until SteamVR quits. Without it:
+    // keep bridging (desktop VRChat, testing) and look for it again.
+    loop {
+        match vr::run(&path, s.clone(), &status, |new| {
+            bridge.stop();
+            bridge = Running::start(new, &status);
+        }) {
+            Ok(()) => break,
+            Err(e) => {
+                tracing::info!("no SteamVR yet ({e:#}); bridging without the dashboard");
+                std::thread::sleep(std::time::Duration::from_secs(10));
+            }
+        }
+    }
+    bridge.stop();
+    tracing::info!("clean exit");
+    Ok(())
+}
+
+/// `%APPDATA%\RSFaceTracking\rsfacetracking.log` (fresh each run) and stderr.
+fn init_logging() {
+    use tracing_subscriber::{fmt, prelude::*, EnvFilter};
+    let dir = Settings::dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let file = std::fs::File::create(dir.join("rsfacetracking.log")).ok();
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    let reg = tracing_subscriber::registry()
+        .with(filter)
+        .with(fmt::layer().with_writer(std::io::stderr));
+    match file {
+        Some(f) => reg
+            .with(
+                fmt::layer()
+                    .with_ansi(false)
+                    .with_writer(std::sync::Mutex::new(f)),
+            )
+            .init(),
+        None => reg.init(),
+    }
+}
+
+/// Two copies would fight over the ports: only the first one runs.
+#[cfg(windows)]
+fn single_instance() -> Option<windows::Win32::Foundation::HANDLE> {
+    use windows::core::w;
+    use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+    use windows::Win32::System::Threading::CreateMutexW;
+    // SAFETY: a named mutex, held (never closed) for the process lifetime.
+    unsafe {
+        let h = CreateMutexW(None, true, w!("Local\\RSFaceTracking.single-instance")).ok()?;
+        let exists =
+            GetLastError().err().map(|e| e.code()) == Some(ERROR_ALREADY_EXISTS.to_hresult());
+        (!exists).then_some(h)
+    }
+}
+
+#[cfg(not(windows))]
+fn single_instance() -> Option<()> {
+    Some(())
+}
+
+/// The dashboard tabs as 1920 × 1080 PNGs with demo values.
+fn screenshots(dir: &Path) -> Result<()> {
+    use rsf_core::bridge::Source;
+    std::fs::create_dir_all(dir)?;
+    let g = gpu::Gpu::new()?;
+    let mut st = engine::Status {
+        source: Some(Source::Frame),
+        frame: Some("Steam Frame".into()),
+        vrchat: true,
+        avatar: Some("Demo avatar".into()),
+        mode: Some("face-tracking parameters"),
+        driven: 42,
+        ..Default::default()
+    };
+    st.tracking.left.gaze = [0.35, 0.15];
+    st.tracking.right.gaze = [0.3, 0.12];
+    st.tracking.left.openness = 0.9;
+    st.tracking.right.openness = 0.85;
+    st.tracking.left.pupil_mm = 4.2;
+    st.tracking.right.pupil_mm = 4.4;
+    let mut s = Settings::default();
+    for (tab, name) in [
+        (ui::Tab::Status, "dashboard-status"),
+        (ui::Tab::Sources, "dashboard-sources"),
+    ] {
+        let mut panel = gpu::Panel::new(&g, [1920, 1080], 1.8, false)?;
+        let mut page = ui::Page::on(tab);
+        for _ in 0..2 {
+            panel.render(&g, egui::RawInput::default(), |ctx| {
+                page.show(
+                    ctx,
+                    &mut s,
+                    &ui::View {
+                        status: &st,
+                        version: env!("CARGO_PKG_VERSION"),
+                    },
+                );
+            });
+        }
+        let rgba = panel.read_rgba(&g);
+        let path = dir.join(format!("{name}.png"));
+        let f =
+            std::fs::File::create(&path).with_context(|| format!("creating {}", path.display()))?;
+        let mut enc = png::Encoder::new(std::io::BufWriter::new(f), panel.size[0], panel.size[1]);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.write_header()?.write_image_data(&rgba)?;
+        println!("{}", path.display());
+    }
+    Ok(())
+}
