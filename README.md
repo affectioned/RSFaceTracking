@@ -8,7 +8,16 @@ VRCFaceTracking, in the RSOverlay family. Written in Rust.
 > behaviour, with tests, and should work. Reports welcome:
 > [issues](https://github.com/affectioned/RSFaceTracking/issues).
 
-![Status: your eyes, the tracker and what VRChat gets](docs/store/dashboard-status.png)
+![Status: your eyes and face live, the tracker and what VRChat gets](docs/store/dashboard-status.png)
+
+| | |
+|---|---|
+| ![Sources: Steam Frame, Babble, Bigscreen Beyond 2e](docs/store/dashboard-sources.png) | ![More headsets: Quest Pro, PICO, HTC, PS VR2, Pimax, Varjo, EyeTrackVR](docs/store/dashboard-sources-more.png) |
+| ![Settings: eye smoothing](docs/store/dashboard-settings.png) | ![About: updates, report a problem, logs](docs/store/dashboard-about-update.png) |
+
+<sub>Everything at a glance: [overview.png](docs/store/overview.png). Real UI
+renders with demo values (`rsfacetracking --screenshot docs/store`, then
+`python tools/make-overview.py`).</sub>
 
 ## What it does
 

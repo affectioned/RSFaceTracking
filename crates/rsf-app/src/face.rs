@@ -8,7 +8,7 @@
 
 use crate::theme::*;
 use egui::{pos2, vec2, Color32, Pos2, Stroke};
-use rsf_core::tracking::{Eye, Tracking, SHAPE_NAMES};
+use rsf_core::tracking::{Tracking, SHAPE_NAMES};
 
 /// A shape's weight by its VRCFaceTracking name (0 if unknown).
 pub fn w(t: &Tracking, name: &str) -> f32 {
@@ -72,29 +72,16 @@ fn quad(a: Pos2, c: Pos2, b: Pos2, n: usize) -> Vec<Pos2> {
         .collect()
 }
 
-/// Draw the face filling `area`.
+/// Draw the face filling `area`: a soft, emoji-like face (filled disc,
+/// pill eyes, short brows, a mouth curve, blush), not a realistic one
+/// (tester: the outlined face with almond eyes "looks creepy").
 pub fn draw(p: &egui::Painter, area: egui::Rect, t: &Tracking, live: bool) {
-    let color = if live { ACCENT } else { FG_FAINT };
-    let thin = Stroke::new(2.0_f32, FG_FAINT);
-    let line = Stroke::new(3.0_f32, color);
+    let ink = if live { ACCENT } else { FG_FAINT };
     let c = area.center();
-    let s = area.height().min(area.width() * 1.25) / 2.0; // half the face height
-    let hw = s * 0.74; // half width
+    let r = area.width().min(area.height()) * 0.48;
 
-    // Head.
-    let head: Vec<Pos2> = (0..64)
-        .map(|i| {
-            let a = i as f32 / 64.0 * std::f32::consts::TAU;
-            // Narrower towards the chin.
-            let squeeze = if a.sin() > 0.0 {
-                1.0 - 0.18 * a.sin()
-            } else {
-                1.0
-            };
-            c + vec2(a.cos() * hw * squeeze, a.sin() * s * 0.97)
-        })
-        .collect();
-    p.add(egui::Shape::closed_line(head, thin));
+    // The face: one soft disc, no outline.
+    p.circle_filled(c, r, BG_HOVER);
 
     // Mirror view: screen-left is your right. Index 0 = right, 1 = left.
     let side_x = |i: usize| if i == 0 { -1.0 } else { 1.0 };
@@ -106,25 +93,18 @@ pub fn draw(p: &egui::Painter, area: egui::Rect, t: &Tracking, live: bool) {
     let pinch = lr(t, "BrowPinch");
     for i in 0..2 {
         let sx = side_x(i);
-        let base_y = c.y - s * 0.42;
+        let up = outer_up[i] * 0.6 + inner_up[i] * 0.4;
         let down = lower[i] * 0.75 + pinch[i] * 0.25;
-        let inner = pos2(
-            c.x + sx * hw * 0.16 + -sx * pinch[i] * hw * 0.05,
-            base_y - inner_up[i] * s * 0.14 + down * s * 0.10,
-        );
-        let outer = pos2(
-            c.x + sx * hw * 0.62,
-            base_y - outer_up[i] * s * 0.14 + down * s * 0.04,
-        );
-        let mid = pos2(
-            (inner.x + outer.x) / 2.0,
-            (inner.y + outer.y) / 2.0 - s * 0.04,
-        );
-        p.add(egui::Shape::line(quad(inner, mid, outer, 12), line));
+        let y = c.y - r * 0.40 - up * r * 0.12 + down * r * 0.08;
+        // Worried: inner end up; angry: inner end down.
+        let tilt = (inner_up[i] - down) * r * 0.08;
+        let inner = pos2(c.x + sx * r * 0.14, y - tilt);
+        let outer = pos2(c.x + sx * r * 0.42, y);
+        p.line_segment([inner, outer], Stroke::new(r * 0.07, ink));
     }
 
-    // Eyes (smaller copies of the eye card's).
-    let eye_w = hw * 0.62;
+    // Eyes: pills that squash as you close them; the dot inside follows
+    // the gaze a little.
     for (i, e) in [&t.right, &t.left].into_iter().enumerate() {
         let sx = side_x(i);
         let wide = if i == 0 {
@@ -132,45 +112,42 @@ pub fn draw(p: &egui::Painter, area: egui::Rect, t: &Tracking, live: bool) {
         } else {
             w(t, "EyeWideLeft")
         };
-        let ec = pos2(c.x + sx * hw * 0.39, c.y - s * 0.22);
-        eye(p, ec, eye_w / 2.0, e, wide, color);
+        let open = (e.openness + wide * 0.25).clamp(0.0, 1.25);
+        let ec = pos2(c.x + sx * r * 0.30, c.y - r * 0.14);
+        let half_w = r * 0.085;
+        let half_h = (r * 0.16 * open).max(r * 0.025);
+        if open < 0.15 {
+            // Closed: a gentle downward arc, like a sleeping emoji.
+            let arc = quad(
+                pos2(ec.x - r * 0.11, ec.y),
+                pos2(ec.x, ec.y + r * 0.07),
+                pos2(ec.x + r * 0.11, ec.y),
+                10,
+            );
+            p.add(egui::Shape::line(arc, Stroke::new(r * 0.05, ink)));
+            continue;
+        }
+        let gx = e.gaze[0].clamp(-1.0, 1.0) * r * 0.05;
+        let gy = -e.gaze[1].clamp(-1.0, 1.0) * r * 0.04;
+        let rect =
+            egui::Rect::from_center_size(ec + vec2(gx, gy), vec2(half_w * 2.0, half_h * 2.0));
+        p.rect_filled(rect, half_w, ink);
     }
 
-    // Nose, with a sneer lift.
-    let sneer = lr(t, "NoseSneer");
-    let ny = c.y + s * 0.08 - (sneer[0] + sneer[1]) * s * 0.03;
-    p.add(egui::Shape::line(
-        vec![
-            pos2(c.x, c.y - s * 0.08),
-            pos2(c.x - hw * 0.06, ny),
-            pos2(c.x + hw * 0.04, ny),
-        ],
-        thin,
-    ));
-
-    // Cheeks: puff out as circles, suck in as a short inward line.
+    // Blush: cheek squint and puff warm the cheeks; puff also widens them.
+    let squint = lr(t, "CheekSquint");
     let puff = lr(t, "CheekPuff");
-    let suck = lr(t, "CheekSuck");
     for i in 0..2 {
-        let sx = side_x(i);
-        let cc = pos2(c.x + sx * hw * 0.66, c.y + s * 0.18);
-        if puff[i] > 0.02 {
-            p.circle_stroke(cc, s * (0.06 + 0.12 * puff[i]), Stroke::new(2.0_f32, color));
-        }
-        if suck[i] > 0.02 {
-            let d = sx * suck[i] * hw * 0.08;
-            p.add(egui::Shape::line(
-                vec![
-                    pos2(cc.x, cc.y - s * 0.08),
-                    pos2(cc.x - d, cc.y),
-                    pos2(cc.x, cc.y + s * 0.08),
-                ],
-                Stroke::new(2.0_f32, color),
-            ));
+        let a = (squint[i] * 0.7 + puff[i]).clamp(0.0, 1.0);
+        if a > 0.03 {
+            let sx = side_x(i);
+            let cc = pos2(c.x + sx * r * (0.52 + puff[i] * 0.06), c.y + r * 0.14);
+            let blush = Color32::from_rgba_unmultiplied(0xE8, 0x8F, 0xA2, (40.0 + 110.0 * a) as u8);
+            p.circle_filled(cc, r * (0.10 + 0.06 * puff[i]), blush);
         }
     }
 
-    // Mouth.
+    // Mouth: corners lift with a smile and drop when sad; the jaw opens it.
     let jaw = w(t, "JawOpen");
     let closed = w(t, "MouthClosed");
     let open = (jaw - closed * 0.8).clamp(0.0, 1.0);
@@ -187,112 +164,63 @@ pub fn draw(p: &egui::Painter, area: egui::Rect, t: &Tracking, live: bool) {
         let stretch = lr(t, "MouthStretch");
         [frown[0].max(stretch[0]), frown[1].max(stretch[1])]
     };
-    let stretch = lr(t, "MouthStretch");
     let pucker = (lr(t, "LipPuckerUpper").iter().sum::<f32>()
         + lr(t, "LipPuckerLower").iter().sum::<f32>())
         / 4.0;
     let funnel = (lr(t, "LipFunnelUpper").iter().sum::<f32>()
         + lr(t, "LipFunnelLower").iter().sum::<f32>())
         / 4.0;
-    let upper_up = lr(t, "MouthUpperUp");
-    let lower_down = lr(t, "MouthLowerDown");
-    // Whole mouth sideways (your right = screen left).
     let mx = {
-        let r = (w(t, "MouthUpperRight") + w(t, "MouthLowerRight")) / 2.0;
-        let l = (w(t, "MouthUpperLeft") + w(t, "MouthLowerLeft")) / 2.0;
-        (l - r) * hw * 0.18
+        let right = (w(t, "MouthUpperRight") + w(t, "MouthLowerRight")) / 2.0;
+        let left = (w(t, "MouthUpperLeft") + w(t, "MouthLowerLeft")) / 2.0;
+        (left - right) * r * 0.10 + (w(t, "JawLeft") - w(t, "JawRight")) * r * 0.06
     };
-    let jaw_x = (w(t, "JawLeft") - w(t, "JawRight")) * hw * 0.12;
-    let mouth_y = c.y + s * 0.42;
-    let half = hw * 0.36 * (1.0 + (stretch[0] + stretch[1]) * 0.1 - pucker * 0.45 - funnel * 0.25);
+    let my = c.y + r * 0.38;
+    let half = r * 0.26 * (1.0 - pucker * 0.55 - funnel * 0.35);
     let corner = |i: usize| {
-        let sx = side_x(i);
         pos2(
-            c.x + mx + sx * half,
-            mouth_y - smile[i] * s * 0.12 + sad[i] * s * 0.10,
+            c.x + mx + side_x(i) * half,
+            my - (smile[i] - sad[i]) * r * 0.10,
         )
     };
     let (cr, cl) = (corner(0), corner(1));
-    let top = pos2(
-        c.x + mx,
-        mouth_y - s * 0.03 - (upper_up[0] + upper_up[1]) * s * 0.05 - funnel * s * 0.04,
-    );
-    let bottom = pos2(
-        c.x + mx + jaw_x,
-        mouth_y
-            + s * 0.03
-            + open * s * 0.30
-            + (lower_down[0] + lower_down[1]) * s * 0.04
-            + funnel * s * 0.05,
-    );
-    let upper = quad(cr, top, cl, 16);
-    let mut lower = quad(cl, bottom, cr, 16);
-    let mut mouth = upper.clone();
-    mouth.append(&mut lower);
-    if open > 0.05 || funnel > 0.1 {
-        p.add(egui::Shape::convex_polygon(
-            mouth.clone(),
-            Color32::from_rgba_unmultiplied(0x10, 0x08, 0x0C, 220),
-            Stroke::NONE,
-        ));
-    }
-    p.add(egui::Shape::closed_line(mouth, line));
-
-    // Tongue.
-    let tongue = w(t, "TongueOut");
-    if tongue > 0.05 {
-        let tx = (w(t, "TongueLeft") - w(t, "TongueRight")) * hw * 0.1;
-        let tc = pos2(c.x + mx + tx, bottom.y + s * 0.02 + tongue * s * 0.08);
-        let r = vec2(hw * 0.14, s * (0.04 + 0.08 * tongue));
-        let pts: Vec<Pos2> = (0..24)
-            .map(|i| {
-                let a = i as f32 / 24.0 * std::f32::consts::TAU;
-                tc + vec2(a.cos() * r.x, a.sin() * r.y)
-            })
-            .collect();
+    // Resting mouth is a soft smile; sad flips the curve.
+    let mood = (smile[0] + smile[1]) / 2.0 - (sad[0] + sad[1]) / 2.0;
+    let curve = r * (0.05 + 0.08 * mood);
+    let mid_top = pos2(c.x + mx, my + curve - r * 0.02);
+    let stroke = Stroke::new(r * 0.06, ink);
+    if open > 0.06 || funnel > 0.15 {
+        // Open: a filled rounded mouth.
+        let depth = r * (0.06 + 0.30 * open + 0.10 * funnel);
+        let mut pts = quad(cr, mid_top, cl, 14);
+        pts.extend(quad(cl, pos2(c.x + mx, my + curve + depth), cr, 14));
         p.add(egui::Shape::convex_polygon(
             pts,
-            Color32::from_rgb(0xD9, 0x6A, 0x80),
-            Stroke::NONE,
+            Color32::from_rgb(0x3A, 0x1C, 0x26),
+            stroke,
         ));
-    }
-}
-
-/// A small almond eye (the eye card's look, scaled down).
-fn eye(p: &egui::Painter, c: Pos2, half_w: f32, e: &Eye, widen: f32, color: Color32) {
-    let open = (e.openness + widen * 0.3).clamp(0.0, 1.3);
-    let half_h = half_w * 0.5 * open;
-    let stroke = Stroke::new(2.5_f32, color);
-    let n = 16;
-    if open < 0.12 {
-        let lid = quad(
-            pos2(c.x - half_w * 0.85, c.y),
-            pos2(c.x, c.y + half_w * 0.3),
-            pos2(c.x + half_w * 0.85, c.y),
-            n,
-        );
-        p.add(egui::Shape::line(lid, stroke));
-        return;
-    }
-    let mut pts = quad(
-        pos2(c.x - half_w, c.y),
-        pos2(c.x, c.y - half_h * 2.0),
-        pos2(c.x + half_w, c.y),
-        n,
-    );
-    pts.extend(quad(
-        pos2(c.x + half_w, c.y),
-        pos2(c.x, c.y + half_h * 2.0),
-        pos2(c.x - half_w, c.y),
-        n,
-    ));
-    p.add(egui::Shape::closed_line(pts, stroke));
-    if open > 0.15 {
-        let pc = c + vec2(
-            e.gaze[0] * half_w * 0.5,
-            (-e.gaze[1] * half_h * 0.5).clamp(-half_h * 0.5, half_h * 0.5),
-        );
-        p.circle_filled(pc, (half_w * 0.2).min(half_h * 0.8), color);
+        // Tongue.
+        let tongue = w(t, "TongueOut");
+        if tongue > 0.05 {
+            let tc = pos2(
+                c.x + mx + (w(t, "TongueLeft") - w(t, "TongueRight")) * r * 0.06,
+                my + curve + depth * 0.75,
+            );
+            let tr = vec2(r * 0.11, r * (0.05 + 0.07 * tongue));
+            let pts: Vec<Pos2> = (0..20)
+                .map(|k| {
+                    let a = k as f32 / 20.0 * std::f32::consts::TAU;
+                    tc + vec2(a.cos() * tr.x, a.sin() * tr.y)
+                })
+                .collect();
+            p.add(egui::Shape::convex_polygon(
+                pts,
+                Color32::from_rgb(0xD9, 0x6A, 0x80),
+                Stroke::NONE,
+            ));
+        }
+    } else {
+        p.add(egui::Shape::line(quad(cr, mid_top, cl, 14), stroke));
     }
 }
 
