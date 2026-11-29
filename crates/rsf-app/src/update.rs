@@ -1,0 +1,1309 @@
+//! Updates (GitHub builds): asks GitHub Releases whether a newer
+//! RSFaceTracking exists and, only when the user clicks Install, downloads
+//! the new exe, checks its SHA-256 against the release's checksum file and
+//! swaps it in. Nothing installs by itself. Steam builds don't use this
+//! (Steam updates them); local builds never check.
+//!
+//! Taken from RSPlayspace's updater, itself RSOverlay's (same author,
+//! MIT OR Apache-2.0), so the RS apps update the same way.
+//!
+//! Privacy: anonymous HTTPS GETs to GitHub with a generic User-Agent.
+//! Nothing about the user, their machine or their tracking is sent.
+//!
+//! While the repository is private, GitHub answers an anonymous request
+//! for its releases with 404: the check then just reports that it
+//! couldn't reach GitHub (no token is ever sent).
+//!
+//! All of it runs on its own thread: the VR loop only reads the result,
+//! and the bridge thread never touches it.
+
+use crate::settings::UpdatesCfg;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// GitHub `owner/repo` the releases come from.
+pub const REPO: &str = "affectioned/RSFaceTracking";
+
+/// Every release page link must start with this (it's opened in the
+/// browser, so a URL from the response is never trusted blindly).
+pub const RELEASES_URL: &str = "https://github.com/affectioned/RSFaceTracking/releases";
+
+/// Where testers report problems.
+pub const ISSUES_URL: &str = "https://github.com/affectioned/RSFaceTracking/issues";
+
+/// Downloads must come from this repository's release assets.
+pub const DOWNLOAD_PREFIX: &str =
+    "https://github.com/affectioned/RSFaceTracking/releases/download/";
+
+/// This build's version: the release tag it was made from (stamped by the
+/// release workflow, e.g. "0.1.0-beta.2"), else the Cargo version with
+/// "-dev". Shown in the footer and About, and what the update check
+/// compares against, so a beta build is told about the next beta.
+pub const CURRENT: &str = match option_env!("RSF_VERSION") {
+    Some(v) => v,
+    None => concat!(env!("CARGO_PKG_VERSION"), "-dev"),
+};
+
+/// Short commit a release was built from (none for local builds).
+pub const COMMIT: Option<&str> = option_env!("RSF_COMMIT");
+
+/// This version's release notes (Markdown), built in by the release
+/// workflow so "What's new" works offline.
+pub const NOTES: Option<&str> = option_env!("RSF_NOTES");
+
+/// Re-check this often while RSFaceTracking runs.
+pub const RECHECK: Duration = Duration::from_secs(6 * 60 * 60);
+
+/// A build compiled locally (not by the release workflow): it never
+/// checks for or installs updates, so it can't be "updated" over.
+pub fn is_dev_build() -> bool {
+    option_env!("RSF_VERSION").is_none()
+}
+
+/// "RSFaceTracking 0.1.0-beta.2 (d8843e6)": what to quote in a bug report.
+pub fn version_line() -> String {
+    match COMMIT {
+        Some(c) => format!("RSFaceTracking {CURRENT} ({c})"),
+        None => format!("RSFaceTracking {CURRENT}"),
+    }
+}
+
+/// How this build gets updates.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    /// Local build: no checks.
+    #[default]
+    Dev,
+    /// Steam build: Steam updates it.
+    Steam,
+    /// GitHub release build: checks GitHub, installs when asked.
+    Github,
+}
+
+impl Mode {
+    pub fn of_this_build() -> Mode {
+        if cfg!(feature = "steam") {
+            Mode::Steam
+        } else if is_dev_build() {
+            Mode::Dev
+        } else {
+            Mode::Github
+        }
+    }
+}
+
+/// Issue tracker "new issue" page with the version filled in.
+pub fn new_issue_url() -> String {
+    let body = format!(
+        "**Version:** {}%0A**Headset and tracker:** %0A%0A**What happened:**%0A%0A**What I expected:**%0A",
+        version_line()
+    )
+    .replace(' ', "%20");
+    format!("{ISSUES_URL}/new?body={body}")
+}
+
+/// A published release newer than this build.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Release {
+    /// Tag as published, e.g. "v0.2.0" or "v0.2.0-beta.1".
+    pub tag: String,
+    /// Release page (always under [`RELEASES_URL`]).
+    pub url: String,
+    /// A tester (pre-release) build.
+    pub prerelease: bool,
+    /// Release notes (Markdown), shown as "What's new".
+    pub notes: String,
+    /// The bare exe + its `.sha256` (every release the workflow makes).
+    /// `None`: this release can only be fetched from its page.
+    pub exe_url: Option<String>,
+    pub sha_url: Option<String>,
+}
+
+/// Semver-ish version: major.minor.patch plus an optional pre-release
+/// suffix. A pre-release sorts *before* its final release
+/// (0.2.0-beta.1 < 0.2.0), and pre-releases compare by their dotted
+/// parts, numerically where both are numbers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Version {
+    pub core: (u64, u64, u64),
+    pub pre: Vec<String>,
+}
+
+impl Version {
+    /// Parse "v1.2.3", "1.2.3" or "1.2.3-beta.4" (build metadata after
+    /// `+` is ignored). `None` if it isn't a version.
+    pub fn parse(s: &str) -> Option<Self> {
+        let s = s.trim().trim_start_matches(['v', 'V']);
+        let s = s.split('+').next()?;
+        let (core, pre) = match s.split_once('-') {
+            Some((c, p)) => (c, p.split('.').map(str::to_string).collect()),
+            None => (s, Vec::new()),
+        };
+        let mut it = core.split('.').map(|n| n.parse::<u64>().ok());
+        let v = (it.next()??, it.next()??, it.next()??);
+        if it.next().is_some() {
+            return None;
+        }
+        Some(Self { core: v, pre })
+    }
+}
+
+impl PartialOrd for Version {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Version {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        use std::cmp::Ordering::*;
+        self.core
+            .cmp(&other.core)
+            .then_with(|| match (self.pre.is_empty(), other.pre.is_empty()) {
+                (true, true) => Equal,
+                (true, false) => Greater,
+                (false, true) => Less,
+                (false, false) => {
+                    for (a, b) in self.pre.iter().zip(&other.pre) {
+                        let o = match (a.parse::<u64>(), b.parse::<u64>()) {
+                            (Ok(x), Ok(y)) => x.cmp(&y),
+                            (Ok(_), Err(_)) => Less,
+                            (Err(_), Ok(_)) => Greater,
+                            (Err(_), Err(_)) => a.cmp(b),
+                        };
+                        if o != Equal {
+                            return o;
+                        }
+                    }
+                    self.pre.len().cmp(&other.pre.len())
+                }
+            })
+    }
+}
+
+/// From a GitHub `/releases` response (JSON array), the newest release
+/// above `current`. Drafts are skipped; pre-releases only when
+/// `prereleases` is on. Release pages outside [`RELEASES_URL`] are
+/// rejected, and so are downloads outside [`DOWNLOAD_PREFIX`].
+pub fn newest_from_json(json: &str, current: &str, prereleases: bool) -> Option<Release> {
+    let list: serde_json::Value = serde_json::from_str(json).ok()?;
+    let current = Version::parse(current)?;
+    let text =
+        |v: &serde_json::Value, k: &str| v.get(k).and_then(|x| x.as_str()).map(str::to_string);
+    let flag = |v: &serde_json::Value, k: &str| v.get(k).and_then(|x| x.as_bool()).unwrap_or(false);
+    list.as_array()?
+        .iter()
+        .filter(|r| !flag(r, "draft") && (prereleases || !flag(r, "prerelease")))
+        .filter(|r| text(r, "html_url").is_some_and(|u| u.starts_with(&format!("{RELEASES_URL}/"))))
+        .filter_map(|r| Version::parse(&text(r, "tag_name")?).map(|v| (v, r)))
+        .filter(|(v, _)| *v > current)
+        .max_by(|a, b| a.0.cmp(&b.0))
+        .map(|(_, r)| {
+            let assets = r
+                .get("assets")
+                .and_then(|a| a.as_array())
+                .cloned()
+                .unwrap_or_default();
+            let asset = |suffix: &str| {
+                assets.iter().find_map(|a| {
+                    let name = text(a, "name")?;
+                    let url = text(a, "browser_download_url")?;
+                    (name.ends_with(suffix) && url.starts_with(DOWNLOAD_PREFIX)).then_some(url)
+                })
+            };
+            let (exe_url, sha_url) = (asset("-windows-x64.exe"), asset("-windows-x64.exe.sha256"));
+            let both = exe_url.is_some() && sha_url.is_some();
+            Release {
+                tag: text(r, "tag_name").unwrap_or_default(),
+                url: text(r, "html_url").unwrap_or_default(),
+                prerelease: flag(r, "prerelease"),
+                notes: text(r, "body").unwrap_or_default(),
+                exe_url: exe_url.filter(|_| both),
+                sha_url: sha_url.filter(|_| both),
+            }
+        })
+}
+
+/// Largest API response accepted (the release list is a few tens of KB).
+const MAX_BODY: usize = 2 << 20;
+
+/// Largest exe we'll download.
+const MAX_EXE: usize = 64 << 20;
+
+/// Ask GitHub for the newest release above this build. Blocking (run it
+/// off the VR loop); one request, 15 s timeouts.
+pub fn check(prereleases: bool) -> anyhow::Result<Option<Release>> {
+    let body = http_get(
+        "api.github.com",
+        &format!("/repos/{REPO}/releases?per_page=20"),
+        MAX_BODY,
+        &mut |_, _| {},
+    )?;
+    Ok(newest_from_json(
+        &String::from_utf8(body)?,
+        CURRENT,
+        prereleases,
+    ))
+}
+
+/// A download transport: (url, max bytes, progress) → body. Real
+/// downloads use HTTPS to GitHub; tests pass a fake.
+pub type Transport<'a> =
+    dyn FnMut(&str, usize, &mut dyn FnMut(u64, Option<u64>)) -> anyhow::Result<Vec<u8>> + 'a;
+
+/// Download `r`'s exe, reporting (bytes so far, total if known), and
+/// check it against the release's SHA-256 file. Returns the verified
+/// bytes; nothing is written to disk.
+pub fn download(
+    r: &Release,
+    progress: &mut dyn FnMut(u64, Option<u64>),
+) -> anyhow::Result<Vec<u8>> {
+    download_via(r, &mut |url, max, p| get_url(url, max, p), progress)
+}
+
+/// [`download`] over any transport: URLs are checked against this repo's
+/// release downloads *before* the transport is asked for them.
+pub fn download_via(
+    r: &Release,
+    get: &mut Transport<'_>,
+    progress: &mut dyn FnMut(u64, Option<u64>),
+) -> anyhow::Result<Vec<u8>> {
+    let (Some(exe_url), Some(sha_url)) = (&r.exe_url, &r.sha_url) else {
+        anyhow::bail!("this release has no in-app download");
+    };
+    for u in [exe_url, sha_url] {
+        anyhow::ensure!(
+            u.starts_with(DOWNLOAD_PREFIX),
+            "refusing to download from {u}"
+        );
+    }
+    let sha_text = String::from_utf8(get(sha_url, 4096, &mut |_, _| {})?)?;
+    let want =
+        parse_sha256(&sha_text).ok_or_else(|| anyhow::anyhow!("checksum file unreadable"))?;
+    let bytes = get(exe_url, MAX_EXE, progress)?;
+    let got = sha256(&bytes)?;
+    anyhow::ensure!(got == want, "download is damaged (checksum mismatch)");
+    anyhow::ensure!(bytes.starts_with(b"MZ"), "download isn't a Windows program");
+    Ok(bytes)
+}
+
+/// First 64-hex-digit token of a `sha256sum` / `certutil` style file.
+fn parse_sha256(text: &str) -> Option<[u8; 32]> {
+    let hex = text
+        .split_whitespace()
+        .find(|t| t.len() == 64 && t.chars().all(|c| c.is_ascii_hexdigit()))?;
+    let mut out = [0u8; 32];
+    for (i, b) in out.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).ok()?;
+    }
+    Some(out)
+}
+
+/// Swap the running exe for `bytes`: the current one is renamed to
+/// `rsfacetracking.old.exe` (Windows allows renaming a running exe) and the
+/// new one written in its place. On any failure the original is put back.
+pub fn install(bytes: &[u8]) -> anyhow::Result<()> {
+    install_at(&std::env::current_exe()?, bytes)
+}
+
+/// [`install`] for any exe path (tests use a throwaway copy).
+pub fn install_at(exe: &std::path::Path, bytes: &[u8]) -> anyhow::Result<()> {
+    let old = exe.with_extension("old.exe");
+    let tmp = exe.with_extension("new.exe");
+    std::fs::write(&tmp, bytes)
+        .map_err(|e| anyhow::anyhow!("can't write next to {}: {e}", exe.display()))?;
+    let _ = std::fs::remove_file(&old);
+    if let Err(e) = std::fs::rename(exe, &old) {
+        let _ = std::fs::remove_file(&tmp);
+        anyhow::bail!("can't replace {}: {e}", exe.display());
+    }
+    if let Err(e) = std::fs::rename(&tmp, exe) {
+        let _ = std::fs::rename(&old, exe);
+        let _ = std::fs::remove_file(&tmp);
+        anyhow::bail!("can't install the new version: {e}");
+    }
+    Ok(())
+}
+
+/// Remove the previous exe left by an update (call at startup).
+pub fn cleanup_after_update() {
+    if let Ok(exe) = std::env::current_exe() {
+        cleanup_at(&exe);
+    }
+}
+
+/// [`cleanup_after_update`] for any exe path.
+pub fn cleanup_at(exe: &std::path::Path) {
+    for leftover in [exe.with_extension("old.exe"), exe.with_extension("new.exe")] {
+        if std::fs::remove_file(&leftover).is_ok() {
+            tracing::info!("removed {} (left by the last update)", leftover.display());
+        }
+    }
+}
+
+/// Start the (new) exe with this process's arguments plus
+/// `--after-update <pid>`, so it waits for us to exit before starting
+/// (two copies would fight over the tracker ports, and the single-instance
+/// lock would turn the new one away).
+pub fn spawn_updated() -> anyhow::Result<()> {
+    let exe = std::env::current_exe()?;
+    std::process::Command::new(exe)
+        .args(restart_args(std::env::args().skip(1), std::process::id()))
+        .spawn()?;
+    Ok(())
+}
+
+/// The arguments the restarted copy gets: ours, minus any earlier
+/// `--after-update <pid>`, plus `--after-update <our pid>`.
+pub fn restart_args(args: impl IntoIterator<Item = String>, pid: u32) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut it = args.into_iter();
+    while let Some(a) = it.next() {
+        if a == "--after-update" {
+            it.next();
+        } else {
+            out.push(a);
+        }
+    }
+    out.push("--after-update".into());
+    out.push(pid.to_string());
+    out
+}
+
+/// The pid after `--after-update`, if we were restarted by the updater.
+pub fn after_update_pid(args: &[String]) -> Option<u32> {
+    let i = args.iter().position(|a| a == "--after-update")?;
+    args.get(i + 1)?.parse().ok()
+}
+
+/// `--after-update <pid>`: wait (up to 15 s) for the old process to exit.
+pub fn wait_for_previous(pid: u32) {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::System::Threading::{
+            OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
+        };
+        // SAFETY: a process handle we own and close.
+        unsafe {
+            if let Ok(h) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+                WaitForSingleObject(h, 15_000);
+                let _ = CloseHandle(h);
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = pid;
+}
+
+/// GET a full https:// URL (only this repo's release downloads).
+fn get_url(
+    url: &str,
+    max: usize,
+    progress: &mut dyn FnMut(u64, Option<u64>),
+) -> anyhow::Result<Vec<u8>> {
+    anyhow::ensure!(
+        url.starts_with(DOWNLOAD_PREFIX),
+        "refusing to download from {url}"
+    );
+    let path = &url["https://github.com".len()..];
+    http_get("github.com", path, max, progress)
+}
+
+#[cfg(windows)]
+fn sha256(data: &[u8]) -> anyhow::Result<[u8; 32]> {
+    use windows::Win32::Security::Cryptography::{BCryptHash, BCRYPT_SHA256_ALG_HANDLE};
+    let mut out = [0u8; 32];
+    // SAFETY: CNG one-shot hash with the SHA-256 pseudo-handle (Win10+).
+    let st = unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, data, &mut out) };
+    anyhow::ensure!(st.is_ok(), "SHA-256 failed: {st:?}");
+    Ok(out)
+}
+
+#[cfg(not(windows))]
+fn sha256(_data: &[u8]) -> anyhow::Result<[u8; 32]> {
+    anyhow::bail!("updates are Windows-only")
+}
+
+/// Open a release page in the default browser. Refuses anything that
+/// isn't one of RSFaceTracking's GitHub release pages.
+pub fn open_release_page(url: &str) -> bool {
+    if !url.starts_with(&format!("{RELEASES_URL}/")) && url != RELEASES_URL {
+        return false;
+    }
+    open_url(url);
+    true
+}
+
+/// Open a new issue in the browser, with this build's version filled in.
+pub fn open_issues() {
+    open_url(&new_issue_url());
+}
+
+/// Open the folder with `rsfacetracking.log` in Explorer.
+pub fn open_logs_folder() {
+    let dir = crate::settings::Settings::dir();
+    let _ = std::fs::create_dir_all(&dir);
+    open_url(&dir.to_string_lossy());
+}
+
+/// Hand `target` to the shell on a short-lived thread: starting a browser
+/// can take a moment, and the VR loop must not wait for it.
+#[cfg(windows)]
+fn open_url(target: &str) {
+    let target = target.to_string();
+    let _ = std::thread::Builder::new()
+        .name("rsf-open".into())
+        .spawn(move || {
+            use windows::core::{w, HSTRING, PCWSTR};
+            use windows::Win32::Foundation::HWND;
+            use windows::Win32::System::Com::{
+                CoInitializeEx, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+            };
+            use windows::Win32::UI::Shell::ShellExecuteW;
+            use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+            // SAFETY: COM set up for this thread as ShellExecute asks; valid,
+            // NUL-terminated wide strings for the call's duration.
+            let r = unsafe {
+                let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+                ShellExecuteW(
+                    HWND(0),
+                    w!("open"),
+                    &HSTRING::from(target.as_str()),
+                    PCWSTR::null(),
+                    PCWSTR::null(),
+                    SW_SHOWNORMAL,
+                )
+            };
+            if r.0 <= 32 {
+                tracing::warn!("couldn't open {target} (shell error {})", r.0);
+            }
+        });
+}
+
+#[cfg(not(windows))]
+fn open_url(_target: &str) {}
+
+/// HTTPS GET `host` + `path` (redirects followed, e.g. to GitHub's
+/// download CDN), up to `max` bytes, reporting progress.
+#[cfg(windows)]
+fn http_get(
+    host: &str,
+    path: &str,
+    max: usize,
+    progress: &mut dyn FnMut(u64, Option<u64>),
+) -> anyhow::Result<Vec<u8>> {
+    use windows::core::{w, HSTRING, PCWSTR};
+    use windows::Win32::Networking::WinHttp::*;
+
+    struct H(*mut core::ffi::c_void);
+    impl Drop for H {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: a handle WinHTTP gave us, closed once.
+                unsafe {
+                    let _ = WinHttpCloseHandle(self.0);
+                }
+            }
+        }
+    }
+    let nonnull = |h: *mut core::ffi::c_void, what: &str| -> anyhow::Result<H> {
+        anyhow::ensure!(!h.is_null(), "{what}: {}", std::io::Error::last_os_error());
+        Ok(H(h))
+    };
+
+    // SAFETY: plain WinHTTP calls; every handle is owned by an `H` and
+    // closed in reverse order; buffers outlive the calls using them.
+    unsafe {
+        let session = nonnull(
+            WinHttpOpen(
+                w!("RSFaceTracking"),
+                WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                PCWSTR::null(),
+                PCWSTR::null(),
+                0,
+            ),
+            "WinHttpOpen",
+        )?;
+        WinHttpSetTimeouts(session.0, 5_000, 5_000, 15_000, 15_000)?;
+        let conn = nonnull(
+            WinHttpConnect(
+                session.0,
+                &HSTRING::from(host),
+                INTERNET_DEFAULT_HTTPS_PORT,
+                0,
+            ),
+            "WinHttpConnect",
+        )?;
+        let req = nonnull(
+            WinHttpOpenRequest(
+                conn.0,
+                w!("GET"),
+                &HSTRING::from(path),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                std::ptr::null(),
+                WINHTTP_FLAG_SECURE,
+            ),
+            "WinHttpOpenRequest",
+        )?;
+        let headers: Vec<u16> =
+            "Accept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\n"
+                .encode_utf16()
+                .collect();
+        WinHttpSendRequest(req.0, Some(&headers), None, 0, 0, 0)?;
+        WinHttpReceiveResponse(req.0, std::ptr::null_mut())?;
+        let mut status = 0u32;
+        let mut len = std::mem::size_of::<u32>() as u32;
+        WinHttpQueryHeaders(
+            req.0,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            PCWSTR::null(),
+            Some(&mut status as *mut u32 as *mut _),
+            &mut len,
+            std::ptr::null_mut(),
+        )?;
+        anyhow::ensure!(status == 200, "{host} answered HTTP {status}");
+        // Content-Length, when the server sends it (for the progress bar).
+        let mut total = 0u32;
+        let mut len = std::mem::size_of::<u32>() as u32;
+        let total = WinHttpQueryHeaders(
+            req.0,
+            WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER,
+            PCWSTR::null(),
+            Some(&mut total as *mut u32 as *mut _),
+            &mut len,
+            std::ptr::null_mut(),
+        )
+        .ok()
+        .map(|()| u64::from(total));
+        let mut body = Vec::new();
+        let mut buf = vec![0u8; 64 * 1024];
+        progress(0, total);
+        loop {
+            let mut read = 0u32;
+            WinHttpReadData(
+                req.0,
+                buf.as_mut_ptr() as *mut _,
+                buf.len() as u32,
+                &mut read,
+            )?;
+            if read == 0 {
+                break;
+            }
+            body.extend_from_slice(&buf[..read as usize]);
+            anyhow::ensure!(body.len() <= max, "response too large");
+            progress(body.len() as u64, total);
+        }
+        Ok(body)
+    }
+}
+
+#[cfg(not(windows))]
+fn http_get(
+    _host: &str,
+    _path: &str,
+    _max: usize,
+    _progress: &mut dyn FnMut(u64, Option<u64>),
+) -> anyhow::Result<Vec<u8>> {
+    anyhow::bail!("updates are Windows-only")
+}
+
+// ── The background worker ─────────────────────────────────────────────
+
+/// What the last check found.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Status {
+    #[default]
+    Idle,
+    Checking,
+    UpToDate,
+    Available(Release),
+    Failed(String),
+}
+
+/// In-app install, step by step.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Install {
+    #[default]
+    Idle,
+    Downloading {
+        done: u64,
+        total: Option<u64>,
+    },
+    Installing,
+    /// Installed; takes effect on restart.
+    Ready(String),
+    Failed(String),
+}
+
+/// What the dashboard shows about updates.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct State {
+    pub mode: Mode,
+    pub status: Status,
+    pub install: Install,
+}
+
+impl State {
+    /// The release to offer: found, and not the one the user skipped.
+    pub fn offered<'a>(&'a self, prefs: &UpdatesCfg) -> Option<&'a Release> {
+        match &self.status {
+            Status::Available(r) if r.tag != prefs.skipped => Some(r),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Shared {
+    status: Mutex<Status>,
+    /// A check is wanted (with pre-releases or not).
+    request: Mutex<Option<bool>>,
+    install: Mutex<Install>,
+    install_request: Mutex<Option<Release>>,
+}
+
+fn set<T>(slot: &Mutex<T>, v: T) {
+    if let Ok(mut s) = slot.lock() {
+        *s = v;
+    }
+}
+
+fn get<T: Clone + Default>(slot: &Mutex<T>) -> T {
+    slot.lock().map(|s| s.clone()).unwrap_or_default()
+}
+
+/// Checks at start, every [`RECHECK`], on "Check now" and when "Include
+/// test builds" changes; installs when asked. The network work happens on
+/// its own thread: [`Updater::tick`] only reads what it found.
+pub struct Updater {
+    pub state: State,
+    shared: Option<Arc<Shared>>,
+    last_request: Option<Instant>,
+    checked_with: Option<bool>,
+    check_now: bool,
+}
+
+impl Updater {
+    /// A worker thread only for GitHub builds.
+    pub fn new(mode: Mode) -> Updater {
+        let shared = (mode == Mode::Github).then(|| {
+            let shared = Arc::new(Shared::default());
+            spawn_worker(&shared);
+            shared
+        });
+        Updater {
+            state: State {
+                mode,
+                ..Default::default()
+            },
+            shared,
+            last_request: None,
+            checked_with: None,
+            check_now: false,
+        }
+    }
+
+    pub fn check_now(&mut self) {
+        self.check_now = true;
+    }
+
+    /// Download and swap in the offered release (never automatic).
+    pub fn install(&mut self, prefs: &UpdatesCfg) {
+        let (Some(s), Some(r)) = (&self.shared, self.state.offered(prefs)) else {
+            return;
+        };
+        if matches!(
+            self.state.install,
+            Install::Downloading { .. } | Install::Installing
+        ) {
+            return;
+        }
+        set(
+            &s.install,
+            Install::Downloading {
+                done: 0,
+                total: None,
+            },
+        );
+        set(&s.install_request, Some(r.clone()));
+        self.state.install = Install::Downloading {
+            done: 0,
+            total: None,
+        };
+    }
+
+    /// Ask for a check when one is due; pick up what the worker found.
+    /// True when anything the dashboard shows changed.
+    pub fn tick(&mut self, prefs: &UpdatesCfg) -> bool {
+        let Some(s) = &self.shared else {
+            return false;
+        };
+        let pre = prefs.prereleases;
+        let due = (prefs.check && self.last_request.is_none_or(|t| t.elapsed() >= RECHECK))
+            || (prefs.check && self.checked_with.is_some_and(|p| p != pre));
+        if std::mem::take(&mut self.check_now) || due {
+            self.last_request = Some(Instant::now());
+            self.checked_with = Some(pre);
+            set(&s.request, Some(pre));
+            // Shown straight away, not when the worker wakes up.
+            set(&s.status, Status::Checking);
+        }
+        let before = (self.state.status.clone(), self.state.install.clone());
+        self.state.status = get(&s.status);
+        self.state.install = get(&s.install);
+        before != (self.state.status.clone(), self.state.install.clone())
+    }
+}
+
+fn spawn_worker(shared: &Arc<Shared>) {
+    let weak = Arc::downgrade(shared);
+    let _ = std::thread::Builder::new()
+        .name("rsf-updates".into())
+        .spawn(move || {
+            // Ends when the Updater is dropped.
+            while let Some(s) = weak.upgrade() {
+                let req = s.request.lock().ok().and_then(|mut r| r.take());
+                if let Some(pre) = req {
+                    let result = match check(pre) {
+                        Ok(Some(r)) => {
+                            tracing::info!("update available: {}", r.tag);
+                            Status::Available(r)
+                        }
+                        Ok(None) => Status::UpToDate,
+                        Err(e) => {
+                            tracing::info!("update check failed: {e:#}");
+                            Status::Failed(e.to_string())
+                        }
+                    };
+                    set(&s.status, result);
+                }
+                let install = s.install_request.lock().ok().and_then(|mut r| r.take());
+                if let Some(r) = install {
+                    run_install(&s.install, &r, download, install_self);
+                }
+                drop(s);
+                std::thread::sleep(Duration::from_millis(300));
+            }
+        });
+}
+
+fn install_self(bytes: &[u8]) -> anyhow::Result<()> {
+    install(bytes)
+}
+
+/// The install steps, with the download / swap passed in (tests fake
+/// them; the app uses the real ones).
+fn run_install(
+    state: &Mutex<Install>,
+    r: &Release,
+    download: impl FnOnce(&Release, &mut dyn FnMut(u64, Option<u64>)) -> anyhow::Result<Vec<u8>>,
+    install: impl FnOnce(&[u8]) -> anyhow::Result<()>,
+) {
+    let result = download(r, &mut |done, total| {
+        set(state, Install::Downloading { done, total })
+    })
+    .and_then(|bytes| {
+        set(state, Install::Installing);
+        install(&bytes)
+    });
+    match result {
+        Ok(()) => {
+            tracing::info!("update {} installed; restart to finish", r.tag);
+            set(state, Install::Ready(r.tag.clone()));
+        }
+        Err(e) => {
+            tracing::warn!("update {} failed: {e:#}", r.tag);
+            set(state, Install::Failed(e.to_string()));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn v(s: &str) -> Version {
+        Version::parse(s).unwrap()
+    }
+
+    const PAGE: &str = "https://github.com/affectioned/RSFaceTracking/releases/tag";
+    const DL: &str = "https://github.com/affectioned/RSFaceTracking/releases/download";
+
+    #[test]
+    fn versions_order_like_semver() {
+        assert!(v("v0.2.0") > v("0.1.9"));
+        assert!(v("0.2.0") > v("0.2.0-beta.3"));
+        assert!(v("0.2.0-beta.10") > v("0.2.0-beta.9"));
+        assert!(v("0.2.0-rc.1") > v("0.2.0-beta.9"));
+        assert!(v("1.0.0") == v("v1.0.0+build.5"));
+        assert!(Version::parse("nightly").is_none());
+        assert!(Version::parse("1.2").is_none());
+        assert!(Version::parse("1.2.3.4").is_none());
+    }
+
+    #[test]
+    fn beta_builds_are_offered_the_next_beta() {
+        // Comparing against the bare Cargo version ("0.1.0") would hide
+        // every 0.1.0-beta.N from beta testers.
+        let list = format!(
+            r#"[{{"tag_name":"v0.1.0-beta.2","html_url":"{PAGE}/v0.1.0-beta.2","prerelease":true}}]"#
+        );
+        assert!(newest_from_json(&list, "0.1.0-beta.1", true).is_some());
+        assert!(newest_from_json(&list, "0.1.0", true).is_none());
+    }
+
+    fn list() -> String {
+        format!(
+            r#"[
+            {{"tag_name":"v0.3.0-beta.1","html_url":"{PAGE}/v0.3.0-beta.1","draft":false,"prerelease":true}},
+            {{"tag_name":"v0.2.0","html_url":"{PAGE}/v0.2.0","draft":false,"prerelease":false}},
+            {{"tag_name":"v9.0.0","html_url":"{PAGE}/v9.0.0","draft":true,"prerelease":false}},
+            {{"tag_name":"v8.0.0","html_url":"https://evil.example/RSFaceTracking/releases/tag/v8.0.0","prerelease":false}},
+            {{"tag_name":"v0.1.0","html_url":"{PAGE}/v0.1.0","draft":false,"prerelease":false}}
+        ]"#
+        )
+    }
+
+    #[test]
+    fn picks_the_newest_stable_unless_test_builds_are_on() {
+        assert_eq!(
+            newest_from_json(&list(), "0.1.0", false).unwrap().tag,
+            "v0.2.0"
+        );
+        let beta = newest_from_json(&list(), "0.1.0", true).unwrap();
+        assert_eq!(beta.tag, "v0.3.0-beta.1");
+        assert!(beta.prerelease);
+    }
+
+    #[test]
+    fn nothing_newer_drafts_and_foreign_pages_ignored() {
+        // v9 is a draft, v8's page is off-site: neither is offered.
+        assert_eq!(newest_from_json(&list(), "0.2.0", false), None);
+        assert_eq!(newest_from_json("not json", "0.1.0", true), None);
+        assert_eq!(newest_from_json("{}", "0.1.0", true), None);
+    }
+
+    #[test]
+    fn assets_and_notes_come_only_from_this_repo() {
+        let list = format!(
+            r#"[{{"tag_name":"v9.0.0","html_url":"{PAGE}/v9.0.0","body":"New\n- thing","assets":[
+                {{"name":"RSFaceTracking-v9.0.0-windows-x64.zip","browser_download_url":"{DL}/v9.0.0/RSFaceTracking-v9.0.0-windows-x64.zip"}},
+                {{"name":"RSFaceTracking-v9.0.0-windows-x64.exe","browser_download_url":"{DL}/v9.0.0/RSFaceTracking-v9.0.0-windows-x64.exe"}},
+                {{"name":"RSFaceTracking-v9.0.0-windows-x64.exe.sha256","browser_download_url":"{DL}/v9.0.0/RSFaceTracking-v9.0.0-windows-x64.exe.sha256"}}]}},
+              {{"tag_name":"v8.0.0","html_url":"{PAGE}/v8.0.0","assets":[
+                {{"name":"RSFaceTracking-v8.0.0-windows-x64.exe","browser_download_url":"https://evil.example/x.exe"}},
+                {{"name":"RSFaceTracking-v8.0.0-windows-x64.exe.sha256","browser_download_url":"{DL}/v8.0.0/x.sha256"}}]}}]"#
+        );
+        let r = newest_from_json(&list, "1.0.0", false).unwrap();
+        assert_eq!(r.tag, "v9.0.0");
+        assert!(r.notes.contains("thing"));
+        assert_eq!(
+            r.exe_url.as_deref(),
+            Some(&*format!(
+                "{DL}/v9.0.0/RSFaceTracking-v9.0.0-windows-x64.exe"
+            ))
+        );
+        assert!(r.sha_url.as_deref().unwrap().ends_with(".exe.sha256"));
+        // An off-site exe means no in-app install at all for that release
+        // (its page is still offered).
+        let r8 = newest_from_json(&list.replace("v9.0.0", "v7.0.0"), "1.0.0", false).unwrap();
+        assert_eq!(r8.tag, "v8.0.0");
+        assert!(r8.exe_url.is_none() && r8.sha_url.is_none());
+    }
+
+    #[test]
+    fn a_skipped_version_is_not_offered_but_the_next_one_is() {
+        let r = newest_from_json(&list(), "0.1.0", true).unwrap();
+        let st = State {
+            mode: Mode::Github,
+            status: Status::Available(r),
+            install: Install::Idle,
+        };
+        let mut prefs = UpdatesCfg::default();
+        assert_eq!(st.offered(&prefs).unwrap().tag, "v0.3.0-beta.1");
+        prefs.skipped = "v0.3.0-beta.1".into();
+        assert!(st.offered(&prefs).is_none());
+        prefs.skipped = "v0.2.0".into();
+        assert!(st.offered(&prefs).is_some());
+    }
+
+    #[test]
+    fn checksum_files_parse() {
+        let h = "a".repeat(64);
+        assert_eq!(
+            parse_sha256(&format!("{h}  rsfacetracking.exe\n")).unwrap(),
+            [0xaa; 32]
+        );
+        assert_eq!(
+            parse_sha256(&format!("{} *x.exe", "AB".repeat(32))).unwrap(),
+            [0xab; 32]
+        );
+        assert!(parse_sha256("nope").is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn sha256_matches_the_known_vector() {
+        // SHA-256("abc").
+        let d = sha256(b"abc").unwrap();
+        assert_eq!(d[..4], [0xba, 0x78, 0x16, 0xbf]);
+        assert_eq!(d[28..], [0xf2, 0x00, 0x15, 0xad]);
+    }
+
+    #[test]
+    fn downloads_refuse_other_hosts() {
+        assert!(get_url("https://evil.example/x.exe", 10, &mut |_, _| {}).is_err());
+        assert!(get_url(
+            "https://github.com/affectioned/RSOverlay/releases/download/v1/x.exe",
+            10,
+            &mut |_, _| {}
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn release_pages_only_from_this_repo() {
+        assert!(!open_release_page("https://evil.example/"));
+        assert!(!open_release_page(
+            "https://github.com/affectioned/RSFaceTracking/releasesX"
+        ));
+    }
+
+    #[test]
+    fn issue_link_carries_the_version() {
+        let u = new_issue_url();
+        assert!(u.starts_with("https://github.com/affectioned/RSFaceTracking/issues/new?body="));
+        assert!(u.contains(CURRENT));
+        assert!(!u.contains(' '));
+    }
+
+    #[test]
+    fn local_builds_never_check() {
+        if is_dev_build() {
+            assert!(CURRENT.ends_with("-dev"));
+            if !cfg!(feature = "steam") {
+                assert_eq!(Mode::of_this_build(), Mode::Dev);
+            }
+        }
+        let mut u = Updater::new(Mode::Dev);
+        assert!(!u.tick(&UpdatesCfg::default()));
+        u.check_now();
+        assert!(!u.tick(&UpdatesCfg::default()));
+        assert_eq!(u.state.status, Status::Idle);
+        let mut s = Updater::new(Mode::Steam);
+        assert!(!s.tick(&UpdatesCfg::default()));
+    }
+
+    #[test]
+    fn restart_args_carry_ours_and_replace_the_wait_pid() {
+        let args = ["--x", "--after-update", "111", "--y"].map(String::from);
+        let out = restart_args(args, 222);
+        assert_eq!(
+            out,
+            ["--x", "--y", "--after-update", "222"].map(String::from)
+        );
+        assert_eq!(after_update_pid(&out), Some(222));
+        // SteamVR starts us with no arguments.
+        assert_eq!(
+            restart_args(Vec::new(), 7),
+            ["--after-update", "7"].map(String::from)
+        );
+        assert_eq!(after_update_pid(&[]), None);
+        assert_eq!(after_update_pid(&["--after-update".into()]), None);
+        assert_eq!(
+            after_update_pid(&["--after-update".into(), "x".into()]),
+            None
+        );
+    }
+
+    fn release() -> Release {
+        Release {
+            tag: "v9.9.9".into(),
+            url: format!("{PAGE}/v9.9.9"),
+            prerelease: true,
+            notes: String::new(),
+            exe_url: Some(format!("{DL}/v9.9.9/RSFaceTracking-v9.9.9-windows-x64.exe")),
+            sha_url: Some(format!(
+                "{DL}/v9.9.9/RSFaceTracking-v9.9.9-windows-x64.exe.sha256"
+            )),
+        }
+    }
+
+    #[test]
+    fn install_walks_progress_then_ready() {
+        let s = Mutex::new(Install::Idle);
+        let mut mid = None;
+        run_install(
+            &s,
+            &release(),
+            |_, progress| {
+                progress(5, Some(10));
+                mid = Some(get(&s));
+                progress(10, Some(10));
+                Ok(b"MZ new".to_vec())
+            },
+            |bytes| {
+                assert_eq!(bytes, b"MZ new");
+                assert_eq!(
+                    get(&s),
+                    Install::Installing,
+                    "installing shown while swapping"
+                );
+                Ok(())
+            },
+        );
+        assert_eq!(
+            mid,
+            Some(Install::Downloading {
+                done: 5,
+                total: Some(10)
+            })
+        );
+        assert_eq!(get(&s), Install::Ready("v9.9.9".into()));
+    }
+
+    #[test]
+    fn a_failed_download_is_never_installed() {
+        let s = Mutex::new(Install::Idle);
+        let mut swapped = false;
+        run_install(
+            &s,
+            &release(),
+            |_, _| Err(anyhow::anyhow!("download is damaged (checksum mismatch)")),
+            |_| {
+                swapped = true;
+                Ok(())
+            },
+        );
+        assert!(!swapped);
+        assert!(matches!(get(&s), Install::Failed(e) if e.contains("checksum")));
+    }
+
+    #[test]
+    fn install_only_starts_for_an_offered_release() {
+        // No worker (dev build): nothing happens.
+        let mut u = Updater::new(Mode::Dev);
+        u.state.status = Status::Available(release());
+        u.install(&UpdatesCfg::default());
+        assert_eq!(u.state.install, Install::Idle);
+    }
+}
+
+/// The updater end to end without a network: a fake release server
+/// (transport), a throwaway exe in a temp folder, real hashing, swapping
+/// and waiting.
+#[cfg(all(test, windows))]
+mod sandbox {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn release() -> Release {
+        let base = "https://github.com/affectioned/RSFaceTracking/releases/download/v9.9.9/";
+        Release {
+            tag: "v9.9.9".into(),
+            url: format!("{RELEASES_URL}/tag/v9.9.9"),
+            prerelease: true,
+            notes: String::new(),
+            exe_url: Some(format!("{base}RSFaceTracking-v9.9.9-windows-x64.exe")),
+            sha_url: Some(format!(
+                "{base}RSFaceTracking-v9.9.9-windows-x64.exe.sha256"
+            )),
+        }
+    }
+
+    /// A "new version": MZ header + filler, and its checksum file (as
+    /// `sha256sum` writes it in the release workflow).
+    fn new_exe() -> (Vec<u8>, String) {
+        let mut exe = b"MZ".to_vec();
+        exe.extend((0..200_000u32).map(|i| (i % 251) as u8));
+        let hex: String = sha256(&exe)
+            .unwrap()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        (
+            exe,
+            format!("{hex} *RSFaceTracking-v9.9.9-windows-x64.exe\n"),
+        )
+    }
+
+    /// Fake release server: serves `exe` / `sha` with progress in 64 KB
+    /// steps and records what was asked for.
+    fn server<'a>(exe: &'a [u8], sha: &'a str, asked: &'a mut Vec<String>) -> Box<Transport<'a>> {
+        Box::new(
+            move |url: &str, max: usize, progress: &mut dyn FnMut(u64, Option<u64>)| {
+                asked.push(url.to_string());
+                let body = if url.ends_with(".sha256") {
+                    sha.as_bytes()
+                } else {
+                    exe
+                };
+                anyhow::ensure!(body.len() <= max, "too large");
+                let total = Some(body.len() as u64);
+                for end in (0..=body.len()).step_by(64 * 1024).chain([body.len()]) {
+                    progress(end as u64, total);
+                }
+                Ok(body.to_vec())
+            },
+        )
+    }
+
+    fn temp_install(tag: &str) -> (PathBuf, PathBuf) {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("rsf-updater-{tag}-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("rsfacetracking.exe");
+        std::fs::write(&exe, b"MZ old version").unwrap();
+        (dir, exe)
+    }
+
+    #[test]
+    fn download_verify_swap_and_cleanup() {
+        let (exe_bytes, sha) = new_exe();
+        let mut asked = Vec::new();
+        let mut seen = Vec::new();
+        let bytes = {
+            let mut get = server(&exe_bytes, &sha, &mut asked);
+            download_via(&release(), &mut *get, &mut |d, t| seen.push((d, t)))
+                .expect("verified download")
+        };
+        assert_eq!(bytes, exe_bytes);
+        assert_eq!(asked.len(), 2, "checksum + exe");
+        assert!(asked[0].ends_with(".sha256"), "checksum fetched first");
+        let n = exe_bytes.len() as u64;
+        assert_eq!(seen.first(), Some(&(0, Some(n))));
+        assert_eq!(seen.last(), Some(&(n, Some(n))));
+
+        let (dir, exe) = temp_install("swap");
+        install_at(&exe, &bytes).expect("installed");
+        assert_eq!(
+            std::fs::read(&exe).unwrap(),
+            exe_bytes,
+            "new version in place"
+        );
+        assert_eq!(
+            std::fs::read(exe.with_extension("old.exe")).unwrap(),
+            b"MZ old version",
+            "old one kept until the restart"
+        );
+        assert!(!exe.with_extension("new.exe").exists());
+        // The next start tidies up.
+        cleanup_at(&exe);
+        assert!(!exe.with_extension("old.exe").exists());
+        assert_eq!(std::fs::read(&exe).unwrap(), exe_bytes);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_checksum_mismatch_is_rejected() {
+        let (exe_bytes, sha) = new_exe();
+        // One byte changed in transit.
+        let mut bad = exe_bytes.clone();
+        bad[1000] ^= 1;
+        let mut asked = Vec::new();
+        let mut get = server(&bad, &sha, &mut asked);
+        let e = download_via(&release(), &mut *get, &mut |_, _| {}).unwrap_err();
+        assert!(e.to_string().contains("checksum mismatch"), "{e}");
+
+        // Matching checksum, but not a Windows program.
+        let junk = b"not an exe".to_vec();
+        let hex: String = sha256(&junk)
+            .unwrap()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let mut asked = Vec::new();
+        let mut get = server(&junk, &hex, &mut asked);
+        assert!(download_via(&release(), &mut *get, &mut |_, _| {}).is_err());
+
+        // Unreadable checksum file.
+        let mut asked = Vec::new();
+        let mut get = server(&exe_bytes, "garbage", &mut asked);
+        assert!(download_via(&release(), &mut *get, &mut |_, _| {}).is_err());
+    }
+
+    #[test]
+    fn foreign_download_urls_never_reach_the_transport() {
+        let called = std::cell::Cell::new(false);
+        let mut get =
+            |_: &str, _: usize, _: &mut dyn FnMut(u64, Option<u64>)| -> anyhow::Result<Vec<u8>> {
+                called.set(true);
+                Ok(Vec::new())
+            };
+        let mut r = release();
+        r.exe_url = Some("https://evil.example/rsfacetracking.exe".into());
+        assert!(download_via(&r, &mut get, &mut |_, _| {}).is_err());
+        let mut r = release();
+        r.sha_url = Some("https://evil.example/x.sha256".into());
+        assert!(download_via(&r, &mut get, &mut |_, _| {}).is_err());
+        let mut r = release();
+        r.exe_url = None;
+        assert!(download_via(&r, &mut get, &mut |_, _| {}).is_err());
+        assert!(!called.get(), "the transport was never asked");
+    }
+
+    #[test]
+    fn a_failed_swap_leaves_the_original_untouched() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (dir, exe) = temp_install("locked");
+        // Held open without FILE_SHARE_DELETE, renaming fails, like an exe
+        // locked by antivirus.
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&exe)
+            .unwrap();
+        let e = install_at(&exe, b"MZ new").unwrap_err();
+        drop(lock);
+        assert!(e.to_string().contains("can't replace"), "{e}");
+        assert_eq!(std::fs::read(&exe).unwrap(), b"MZ old version");
+        assert!(!exe.with_extension("new.exe").exists(), "temp file removed");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_restarted_copy_waits_for_the_old_one_to_exit() {
+        // A real process that lives ~1 s (full path: cargo test's PATH can
+        // grow past what's searchable).
+        let ping =
+            PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into()))
+                .join("System32")
+                .join("PING.EXE");
+        let mut child = std::process::Command::new(ping)
+            .args(["-n", "2", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let t = Instant::now();
+        wait_for_previous(child.id());
+        let waited = t.elapsed();
+        let _ = child.wait();
+        assert!(
+            waited >= Duration::from_millis(500),
+            "returned before the process exited: {waited:?}"
+        );
+        assert!(waited < Duration::from_secs(10));
+        // A pid that's gone: no wait at all.
+        let t = Instant::now();
+        wait_for_previous(u32::MAX - 7);
+        assert!(t.elapsed() < Duration::from_millis(200));
+    }
+}
+
+#[cfg(all(test, windows))]
+mod live {
+    /// Real request to api.github.com (run with --ignored). Fails with
+    /// HTTP 404 while the repository is private.
+    #[test]
+    #[ignore]
+    fn live_check_reaches_github() {
+        let r = super::check(true).expect("GitHub reachable");
+        println!("newest above {}: {r:?}", super::CURRENT);
+    }
+}

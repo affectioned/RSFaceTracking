@@ -15,8 +15,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 | What | Where | How it works |
 |---|---|---|
 | **VRChat output** | `crates/rsf-core/src/avatar.rs` | Scripted avatars (OSCQuery-style addresses): name matching with prefixes, v2 vs legacy, float / bool / binary bits (incl. Negative), send-only-on-change, VRChat's native blob for native-face-tracking avatars, built-in eye tracking for avatars without eye params. |
-| **Parameter formulas** | `crates/rsf-core/src/params.rs` | Every eye value against VRCFaceTracking's formulas for a known tracking state. |
-| **Tracking model** | `crates/rsf-core/src/tracking.rs` | Blob byte layout, pupil range normalisation (VRCFaceTracking's quirks kept). |
+| **Parameter formulas** | `crates/rsf-core/src/params.rs` | Eye and face values (per-shape v2, combined v2, legacy SRanipal lip) against VRCFaceTracking's formulas for a known tracking state; name tables against its enums. |
+| **Tracking model** | `crates/rsf-core/src/tracking.rs` | Blob byte layout (eyes and all 88 shapes), the Unified Expressions name / index table, pupil range normalisation (VRCFaceTracking's quirks kept). |
 | **Babble input** | `crates/rsf-core/src/babble.rs` | Every eye address, ranges clamped, garbage ignored, neutral reset. |
 | **Steam Frame link** | `crates/rsf-core/src/bfr.rs` | A scripted headset: beacon → offer, ping → session + pong with counters, data only from the session's headset, one headset at a time, bye, 3 s timeout, junk ignored. |
 | **Bigscreen Beyond 2e** | `crates/rsf-core/src/beyond.rs` | Synthetic memory blocks in all three layout versions: gaze tangents, lids, pupils, blinks holding gaze, NaN / backward gaze rejected, stale detection. |
@@ -24,8 +24,12 @@ cargo clippy --workspace --all-targets -- -D warnings
 | **OSC** | `crates/rsf-osc` | Round trips, known bytes, nested bundles, size-limited bundles, truncated / hostile packets never panic. |
 | **VRChat discovery** | `crates/rsf-vrchat` | OSCQuery and avatar-config parsing; our OSCQuery HTTP host answered over real HTTP; config-file fallback picks the newest / named avatar. |
 | **VRChat, live** | `rsf-vrchat: finds_a_running_vrchat` (ignored) | Finds a running VRChat over mDNS and reads its avatar. |
-| **UI with laser input** | `crates/rsf-app/src/ui.rs` (`laser`) | Real egui frames with SteamVR-style clicks: tabs, source toggles reporting a settings change. |
-| **Images** | `rsfacetracking --screenshot DIR` | The dashboard tabs at 1920 × 1080 with demo values. |
+| **UI with laser input** | `crates/rsf-app/src/ui.rs` (`laser`) | Real egui frames with SteamVR-style clicks: tabs, source toggles restarting the bridge, and the About tab (Check now, Install update, Release page, Report a problem, Open logs, Include test builds and Check automatically leaving the bridge alone, the install progress and Restart, Skip this version, the footer's update notice, a failed check (private repo: 404) shown quietly, Steam and local builds without update buttons). |
+| **Settings** | `crates/rsf-app/src/settings.rs` | Round trip, missing fields take defaults (`[updates]` check and test builds on), update preferences never restart the bridge. |
+| **Updates: release check** | `crates/rsf-app/src/update.rs` (`tests`) | Sample GitHub `/releases` JSON, no network: newest version wins, semver order with `-beta.N`, pre-releases only with *Include test builds*, drafts and foreign release pages ignored, a skipped version hidden but the next one offered, download URLs outside this repo's releases dropped, checksum files parsed, the issue link carrying the version, local / Steam builds never checking, restart arguments. |
+| **Updates: install** | `crates/rsf-app/src/update.rs` (`sandbox`) | A fake release server (transport) and a throwaway `rsfacetracking.exe` in a temp folder: download with progress, real SHA-256 (Windows CNG), a changed byte / non-exe / unreadable checksum rejected, foreign URLs never reaching the transport, the swap and the next start's cleanup, a locked exe left untouched, and the restarted copy waiting for a real process to exit. |
+| **Updates, live** | `update::live::live_check_reaches_github` (ignored) | One real request to GitHub's releases API; prints what it would offer. Fails with HTTP 404 while the repository is private. |
+| **Images** | `rsfacetracking --screenshot DIR` | The dashboard tabs at 1920 × 1080 with demo values, plus About up to date (`dashboard-about.png`) and with an update downloading (`dashboard-about-update.png`). Set `RSF_NOTES` to a release's notes when building to see What's new filled in. |
 
 ## Rules for new work
 

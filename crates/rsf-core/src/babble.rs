@@ -11,16 +11,105 @@
 //! - `/LeftEyeDilation` (and Right): 0..1 (0 = constricted), shown as
 //!   2..8 mm; `/LeftEyePupilDiameter`: already millimetres
 //!
-//! Mouth shapes (from a Babble face tracker) are ignored for now.
+//! Face shapes (a Babble face tracker): single floats 0..1 on ARKit-style
+//! names with a lower-case first letter (`/jawOpen`, `/mouthSmileLeft`,
+//! `/cheekPuffLeft`, `/tongueOut`, ...), the address list of Baballonia's
+//! OSC output. Baballonia can put a user-set prefix in front
+//! (`/prefix/jawOpen`), so only the last path segment is matched, for the
+//! eye addresses too. ARKit names become Unified Expressions by
+//! VRCFaceTracking's ARKit compatibility table (its docs,
+//! tutorial-avatars / compatibility / arkit): `mouthSmile*` is
+//! MouthCornerPull + MouthCornerSlant, `mouthRoll*` LipSuck on both sides,
+//! `mouthFunnel` / `mouthPucker` all four lip quarters, `mouthShrug*`
+//! MouthRaiser, `mouthClose` MouthClosed, `mouthLeft` / `mouthRight` the
+//! upper and lower lip; names Babble shares with Unified Expressions
+//! (`cheekPuffLeft`, `cheekSuckLeft`, the tongue) map 1:1. See [`FACE`].
 
 use crate::tracking::{shape, Tracking};
 use rsf_osc::Message;
 
-/// What a message changed, so a lost source can be put back to neutral.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Touched {
-    pub eyes: bool,
-}
+pub use crate::tracking::Touched;
+
+/// Babble face address (last path segment, any case) → the Unified
+/// Expressions shapes it drives.
+pub const FACE: &[(&str, &[usize])] = {
+    use shape::*;
+    &[
+        ("cheekPuffLeft", &[CHEEK_PUFF_LEFT]),
+        ("cheekPuffRight", &[CHEEK_PUFF_RIGHT]),
+        ("cheekSuckLeft", &[CHEEK_SUCK_LEFT]),
+        ("cheekSuckRight", &[CHEEK_SUCK_RIGHT]),
+        ("jawOpen", &[JAW_OPEN]),
+        ("jawForward", &[JAW_FORWARD]),
+        ("jawLeft", &[JAW_LEFT]),
+        ("jawRight", &[JAW_RIGHT]),
+        ("noseSneerLeft", &[NOSE_SNEER_LEFT]),
+        ("noseSneerRight", &[NOSE_SNEER_RIGHT]),
+        (
+            "mouthFunnel",
+            &[
+                LIP_FUNNEL_UPPER_LEFT,
+                LIP_FUNNEL_UPPER_RIGHT,
+                LIP_FUNNEL_LOWER_LEFT,
+                LIP_FUNNEL_LOWER_RIGHT,
+            ],
+        ),
+        (
+            "mouthPucker",
+            &[
+                LIP_PUCKER_UPPER_LEFT,
+                LIP_PUCKER_UPPER_RIGHT,
+                LIP_PUCKER_LOWER_LEFT,
+                LIP_PUCKER_LOWER_RIGHT,
+            ],
+        ),
+        ("mouthLeft", &[MOUTH_UPPER_LEFT, MOUTH_LOWER_LEFT]),
+        ("mouthRight", &[MOUTH_UPPER_RIGHT, MOUTH_LOWER_RIGHT]),
+        (
+            "mouthRollUpper",
+            &[LIP_SUCK_UPPER_LEFT, LIP_SUCK_UPPER_RIGHT],
+        ),
+        (
+            "mouthRollLower",
+            &[LIP_SUCK_LOWER_LEFT, LIP_SUCK_LOWER_RIGHT],
+        ),
+        ("mouthShrugUpper", &[MOUTH_RAISER_UPPER]),
+        ("mouthShrugLower", &[MOUTH_RAISER_LOWER]),
+        ("mouthClose", &[MOUTH_CLOSED]),
+        (
+            "mouthSmileLeft",
+            &[MOUTH_CORNER_PULL_LEFT, MOUTH_CORNER_SLANT_LEFT],
+        ),
+        (
+            "mouthSmileRight",
+            &[MOUTH_CORNER_PULL_RIGHT, MOUTH_CORNER_SLANT_RIGHT],
+        ),
+        ("mouthFrownLeft", &[MOUTH_FROWN_LEFT]),
+        ("mouthFrownRight", &[MOUTH_FROWN_RIGHT]),
+        ("mouthDimpleLeft", &[MOUTH_DIMPLE_LEFT]),
+        ("mouthDimpleRight", &[MOUTH_DIMPLE_RIGHT]),
+        ("mouthUpperUpLeft", &[MOUTH_UPPER_UP_LEFT]),
+        ("mouthUpperUpRight", &[MOUTH_UPPER_UP_RIGHT]),
+        ("mouthLowerDownLeft", &[MOUTH_LOWER_DOWN_LEFT]),
+        ("mouthLowerDownRight", &[MOUTH_LOWER_DOWN_RIGHT]),
+        ("mouthPressLeft", &[MOUTH_PRESS_LEFT]),
+        ("mouthPressRight", &[MOUTH_PRESS_RIGHT]),
+        ("mouthStretchLeft", &[MOUTH_STRETCH_LEFT]),
+        ("mouthStretchRight", &[MOUTH_STRETCH_RIGHT]),
+        ("tongueOut", &[TONGUE_OUT]),
+        ("tongueUp", &[TONGUE_UP]),
+        ("tongueDown", &[TONGUE_DOWN]),
+        ("tongueLeft", &[TONGUE_LEFT]),
+        ("tongueRight", &[TONGUE_RIGHT]),
+        ("tongueRoll", &[TONGUE_ROLL]),
+        ("tongueBendDown", &[TONGUE_BEND_DOWN]),
+        ("tongueCurlUp", &[TONGUE_CURL_UP]),
+        ("tongueSquish", &[TONGUE_SQUISH]),
+        ("tongueFlat", &[TONGUE_FLAT]),
+        ("tongueTwistLeft", &[TONGUE_TWIST_LEFT]),
+        ("tongueTwistRight", &[TONGUE_TWIST_RIGHT]),
+    ]
+};
 
 /// Apply one message. Unknown addresses are ignored.
 pub fn apply(t: &mut Tracking, m: &Message) -> Touched {
@@ -30,7 +119,16 @@ pub fn apply(t: &mut Tracking, m: &Message) -> Touched {
     if !v.is_finite() {
         return Touched::default();
     }
-    let a = m.addr.trim_start_matches('/');
+    let a = m.addr.rsplit('/').next().unwrap_or("");
+    if let Some((_, shapes)) = FACE.iter().find(|(n, _)| n.eq_ignore_ascii_case(a)) {
+        for i in *shapes {
+            t.shapes[*i] = v.clamp(0.0, 1.0);
+        }
+        return Touched {
+            eyes: false,
+            face: true,
+        };
+    }
     let (left, rest) = if let Some(r) = strip_ci(a, "lefteye") {
         (true, r)
     } else if let Some(r) = strip_ci(a, "righteye") {
@@ -61,7 +159,10 @@ pub fn apply(t: &mut Tracking, m: &Message) -> Touched {
         }
         _ => return Touched::default(),
     }
-    Touched { eyes: true }
+    Touched {
+        eyes: true,
+        face: false,
+    }
 }
 
 fn strip_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
@@ -122,9 +223,71 @@ mod tests {
         assert_eq!(t.left.gaze[0], 1.0);
         assert_eq!(t.left.openness, 0.0);
         assert!(!apply(&mut t, &msg("/LeftEyeX", f32::NAN)).eyes);
-        assert!(!apply(&mut t, &msg("/jawOpen", 0.5)).eyes);
+        assert!(!apply(&mut t, &msg("/jawOpen", f32::NAN)).any());
+        assert!(!apply(&mut t, &msg("/mouthSomething", 0.5)).any());
         assert!(!apply(&mut t, &Message::new("/LeftEyeX", vec![])).eyes);
         neutral_eyes(&mut t);
         assert_eq!(t, Tracking::default());
+    }
+
+    #[test]
+    fn face_addresses_map_to_unified_expressions() {
+        let mut t = Tracking::default();
+        for (a, v) in [
+            ("/jawOpen", 0.8),
+            ("/mouthSmileLeft", 0.6),
+            ("/mouthFunnel", 0.4),
+            ("/mouthRollLower", 0.3),
+            ("/cheekPuffRight", 0.5),
+            ("/mouthShrugUpper", 0.2),
+            ("/mouthLeft", 0.7),
+            ("/tongueTwistRight", 1.5),
+            ("/babble/MouthClose", 0.1), // user prefix, any case
+        ] {
+            assert_eq!(
+                apply(&mut t, &msg(a, v)),
+                Touched {
+                    eyes: false,
+                    face: true
+                },
+                "{a}"
+            );
+        }
+        let s = |i: usize| t.shapes[i];
+        assert_eq!(s(shape::JAW_OPEN), 0.8);
+        assert_eq!(s(shape::MOUTH_CORNER_PULL_LEFT), 0.6);
+        assert_eq!(s(shape::MOUTH_CORNER_SLANT_LEFT), 0.6);
+        assert_eq!(s(shape::MOUTH_CORNER_PULL_RIGHT), 0.0);
+        for i in [
+            shape::LIP_FUNNEL_UPPER_LEFT,
+            shape::LIP_FUNNEL_UPPER_RIGHT,
+            shape::LIP_FUNNEL_LOWER_LEFT,
+            shape::LIP_FUNNEL_LOWER_RIGHT,
+        ] {
+            assert_eq!(s(i), 0.4);
+        }
+        assert_eq!(s(shape::LIP_SUCK_LOWER_RIGHT), 0.3);
+        assert_eq!(s(shape::CHEEK_PUFF_RIGHT), 0.5);
+        assert_eq!(s(shape::MOUTH_RAISER_UPPER), 0.2);
+        assert_eq!(s(shape::MOUTH_UPPER_LEFT), 0.7);
+        assert_eq!(s(shape::MOUTH_LOWER_LEFT), 0.7);
+        assert_eq!(s(shape::TONGUE_TWIST_RIGHT), 1.0, "clamped");
+        assert_eq!(s(shape::MOUTH_CLOSED), 0.1);
+        assert_eq!(t.left, Default::default(), "eyes untouched");
+        // A prefix works for the eyes too.
+        assert!(apply(&mut t, &msg("/babble/LeftEyeX", 0.5)).eyes);
+        assert_eq!(t.left.gaze[0], 0.5);
+    }
+
+    #[test]
+    fn face_table_names_are_unique_and_in_range() {
+        let mut seen = std::collections::HashSet::new();
+        for (n, shapes) in FACE {
+            assert!(seen.insert(n.to_ascii_lowercase()), "{n}");
+            assert!(shapes
+                .iter()
+                .all(|i| *i >= 4 && *i < crate::tracking::SHAPES));
+        }
+        assert_eq!(FACE.len(), 45);
     }
 }

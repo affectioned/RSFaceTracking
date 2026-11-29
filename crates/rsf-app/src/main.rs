@@ -4,16 +4,29 @@
 //! - no flags: bridge trackers to VRChat; with SteamVR running, also a
 //!   tab in the SteamVR dashboard (it starts and quits with SteamVR).
 //! - `--screenshot <dir>`: render the dashboard tabs to 1920 × 1080 PNGs.
+//! - `--after-update <pid>`: started by the updater; waits for the old
+//!   copy (`pid`) to exit first.
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod brokeneye_io;
 mod engine;
+mod etvr_io;
+mod face;
 mod gpu;
 mod memmap;
+mod more;
+mod pico_io;
+mod psvr2_io;
+mod quest_io;
 mod settings;
+mod sranipal_io;
 mod steady;
 mod theme;
 mod ui;
+mod update;
+mod varjo_io;
+mod vivestreaming_io;
 mod vr;
 
 use anyhow::{Context, Result};
@@ -24,16 +37,22 @@ use std::sync::{Arc, Mutex};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Restarted by the updater: let the old copy exit first. It holds the
+    // single-instance lock, the log file and the tracker ports.
+    let after_update = update::after_update_pid(&args);
+    if let Some(pid) = after_update {
+        update::wait_for_previous(pid);
+    }
     init_logging();
     let r = match args.first().map(String::as_str) {
         Some("--screenshot") => screenshots(Path::new(
             args.get(1).map(String::as_str).unwrap_or("screenshots"),
         )),
         Some("--version") => {
-            println!("rsfacetracking {}", env!("CARGO_PKG_VERSION"));
+            println!("{}", update::version_line());
             Ok(())
         }
-        _ => run(),
+        _ => run(after_update.is_some()),
     };
     if let Err(e) = r {
         tracing::error!("{e:#}");
@@ -65,24 +84,42 @@ impl Running {
     }
 }
 
-fn run() -> Result<()> {
-    let Some(_one) = single_instance() else {
-        tracing::info!("already running");
-        return Ok(());
+fn run(after_update: bool) -> Result<()> {
+    // After an update the old copy may still be letting go of the lock
+    // (it waited up to 15 s already): keep trying a little longer.
+    let mut tries = if after_update { 40 } else { 1 };
+    let _one = loop {
+        match single_instance() {
+            Some(h) => break h,
+            None if tries > 1 => {
+                tries -= 1;
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+            None => {
+                tracing::info!("already running");
+                return Ok(());
+            }
+        }
     };
+    // The exe an update replaced (it couldn't be deleted while running).
+    update::cleanup_after_update();
     let path = Settings::path();
     let s = Settings::load(&path);
     tracing::info!(
-        "RSFaceTracking {} starting; settings {}",
-        env!("CARGO_PKG_VERSION"),
+        "{} starting{}; settings {}",
+        update::version_line(),
+        if after_update { " after an update" } else { "" },
         path.display()
     );
     let status: engine::Shared = Arc::new(Mutex::new(engine::Status::default()));
     let mut bridge = Running::start(&s, &status);
+    // Update checks on their own thread, one for the whole run (not one
+    // per SteamVR session); GitHub builds only.
+    let mut updater = update::Updater::new(update::Mode::of_this_build());
     // With SteamVR: the dashboard tab, until SteamVR quits. Without it:
     // keep bridging (desktop VRChat, testing) and look for it again.
     loop {
-        match vr::run(&path, s.clone(), &status, |new| {
+        match vr::run(&path, s.clone(), &status, &mut updater, |new| {
             bridge.stop();
             bridge = Running::start(new, &status);
         }) {
@@ -161,13 +198,64 @@ fn screenshots(dir: &Path) -> Result<()> {
     st.tracking.right.openness = 0.85;
     st.tracking.left.pupil_mm = 4.2;
     st.tracking.right.pupil_mm = 4.4;
+    // A smiling, slightly open face for the preview.
+    for (name, v) in [
+        ("JawOpen", 0.35),
+        ("MouthCornerPullRight", 0.7),
+        ("MouthCornerPullLeft", 0.65),
+        ("CheekSquintRight", 0.4),
+        ("CheekSquintLeft", 0.35),
+        ("BrowInnerUpRight", 0.3),
+        ("BrowInnerUpLeft", 0.3),
+        ("MouthLowerDownRight", 0.2),
+        ("MouthLowerDownLeft", 0.2),
+    ] {
+        if let Some(i) = rsf_core::tracking::SHAPE_NAMES
+            .iter()
+            .position(|n| *n == name)
+        {
+            st.tracking.shapes[i] = v;
+        }
+    }
     let mut s = Settings::default();
-    for (tab, name) in [
-        (ui::Tab::Status, "dashboard-status"),
-        (ui::Tab::Sources, "dashboard-sources"),
+    // About as a GitHub build: up to date, and (second picture) with a
+    // test build found and downloading, to check the install layout.
+    let up_to_date = update::State {
+        mode: update::Mode::Github,
+        status: update::Status::UpToDate,
+        install: update::Install::Idle,
+    };
+    let found = update::State {
+        status: update::Status::Available(update::Release {
+            tag: "v0.1.0-beta.2".into(),
+            url: format!("{}/tag/v0.1.0-beta.2", update::RELEASES_URL),
+            prerelease: true,
+            notes: "## What's new\n- Smoother eyes on the Steam Frame".into(),
+            exe_url: Some(String::new()),
+            sha_url: Some(String::new()),
+        }),
+        install: update::Install::Downloading {
+            done: 2_400_000,
+            total: Some(6_100_000),
+        },
+        ..up_to_date.clone()
+    };
+    for (tab, name, scroll, update) in [
+        (ui::Tab::Status, "dashboard-status", None, &up_to_date),
+        (ui::Tab::Sources, "dashboard-sources", None, &up_to_date),
+        (
+            ui::Tab::Sources,
+            "dashboard-sources-more",
+            Some(420.0),
+            &up_to_date,
+        ),
+        (ui::Tab::Settings, "dashboard-settings", None, &up_to_date),
+        (ui::Tab::About, "dashboard-about", None, &up_to_date),
+        (ui::Tab::About, "dashboard-about-update", None, &found),
     ] {
         let mut panel = gpu::Panel::new(&g, [1920, 1080], 1.8, false)?;
         let mut page = ui::Page::on(tab);
+        page.scroll = scroll;
         for _ in 0..2 {
             panel.render(&g, egui::RawInput::default(), |ctx| {
                 page.show(
@@ -175,7 +263,7 @@ fn screenshots(dir: &Path) -> Result<()> {
                     &mut s,
                     &ui::View {
                         status: &st,
-                        version: env!("CARGO_PKG_VERSION"),
+                        update,
                     },
                 );
             });

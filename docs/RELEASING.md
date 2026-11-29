@@ -1,0 +1,93 @@
+# Releasing RSFaceTracking
+
+| | GitHub build | Steam build |
+|---|---|---|
+| Built by | `.github/workflows/release.yml`, job `github` | same workflow, job `steam` (off for now) |
+| Cargo features | default | `--features steam` |
+| Updates | In the app: About › Updates (see below). | Steam updates it; the in-app updater is off. |
+| Testers | Pre-releases (`v0.1.0-beta.1`) | A Steam beta branch (default `testers`) |
+
+## Cutting a GitHub release
+
+1. Set the version in the root `Cargo.toml` (`[workspace.package] version`).
+2. Write the release notes in `docs/releases/<tag>.md` (e.g.
+   `docs/releases/v0.1.0-beta.1.md`), the same way as RSOverlay's: for
+   testers and users, not a commit list. Install steps, what's new, known
+   issues, how to report problems; no "please test" checklists.
+   **Visual changes get screenshots**: render them (`rsfacetracking
+   --screenshot <dir>`, see `docs/store`), commit them (refresh
+   `docs/store/` or add `docs/releases/<tag>/`), and link them pinned to
+   the tag:
+   `![Caption](https://raw.githubusercontent.com/affectioned/RSFaceTracking/<tag>/docs/store/<file>.png)`.
+3. Tag and push. **Pushing the tag publishes the release straight away.**
+
+   ```sh
+   git tag v0.1.0-beta.1          # tester build (GitHub pre-release)
+   git push origin v0.1.0-beta.1
+
+   git tag v0.1.0                 # everyone
+   git push origin v0.1.0
+   ```
+
+4. The workflow checks the tag against the Cargo version (a `-beta.N` /
+   `-rc.N` suffix is allowed), runs the tests and clippy, builds
+   `--release` with the full tag and commit stamped in (`RSF_VERSION`,
+   `RSF_COMMIT`: dashboard footer, About, `rsfacetracking --version`, the
+   log) and the notes from `docs/releases/<tag>.md` built in as About ›
+   What's new (`RSF_NOTES`), zips `rsfacetracking.exe` with the README,
+   the licences and the third-party notices (`THIRD-PARTY.md`,
+   `VRCFaceTracking-LICENSE.txt`), and publishes the release with your
+   notes, the zip, and the bare `RSFaceTracking-<tag>-windows-x64.exe` +
+   `.exe.sha256` that the in-app updater downloads. Each has a SHA-256
+   file.
+
+## How the update notice works
+
+- GitHub release builds only. Local builds (no `RSF_VERSION`) and the
+  Steam build never check.
+- At start and every 6 hours while the SteamVR dashboard tab runs, a
+  background thread asks
+  `api.github.com/repos/affectioned/RSFaceTracking/releases` (one
+  anonymous GET, generic User-Agent, nothing about the user is sent).
+  Neither the dashboard loop nor the bridge thread ever waits for it:
+  the loop reads what it found four times a second.
+- If a newer version exists, the footer says so on every tab (a dot marks
+  About) and About › Updates offers **Install update**, **Release page**,
+  **Skip this version** and **Check now**.
+- Versions compare like semver with the full tag, so `0.1.0-beta.2` is
+  offered to `0.1.0-beta.1`. Drafts are ignored. Pre-releases are offered
+  only with **Include test builds**, which is on by default during the
+  beta (every release so far is a pre-release); turn that default off in
+  `crates/rsf-app/src/settings.rs` with the first stable release. Release
+  pages outside this repository's releases are ignored, and so are
+  downloads outside `github.com/affectioned/RSFaceTracking/releases/download/`.
+- Changing the update preferences never restarts the bridge (other
+  settings do).
+- **Install update** downloads the `.exe.sha256` first, then the exe,
+  checks the hash and the `MZ` header, renames the running exe to
+  `rsfacetracking.old.exe` and writes the new one in its place (put back
+  on any failure). Tracking keeps running meanwhile. **Restart
+  RSFaceTracking** starts the new exe with `--after-update <pid>` and
+  quits; the new copy waits for the old one to exit (it holds the
+  single-instance lock `Local\RSFaceTracking.single-instance` and the
+  tracker ports), registers with SteamVR as usual and deletes
+  `rsfacetracking.old.exe`. Without the restart, the new version starts
+  the next time SteamVR starts it.
+
+## What testers do
+
+Unzip anywhere and run `rsfacetracking.exe` once with SteamVR running. It
+registers itself with SteamVR (starting with SteamVR from then on, which
+SteamVR's Startup / Shutdown settings can turn off) and appears as a tab
+in the SteamVR dashboard. Settings live in `%APPDATA%\RSFaceTracking`.
+Quit VRCFaceTracking first: both listen on the same ports.
+
+## Turning on the Steam upload (later)
+
+Once the Steamworks app exists: create the depot and a beta branch, a
+build account limited to this app, its base64 `config.vdf`, then in
+GitHub › Settings › Secrets and variables › Actions add the secrets
+`STEAM_USERNAME`, `STEAM_CONFIG_VDF` and the variables `STEAM_APP_ID`,
+`STEAM_BETA_BRANCH` (optional) and `STEAM_ENABLED=true`. Every tag then
+also uploads a `--features steam` build to the beta branch; going live
+stays a manual step in Steamworks.

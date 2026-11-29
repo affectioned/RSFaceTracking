@@ -17,6 +17,26 @@ pub enum Source {
     BabbleOsc,
     /// Bigscreen Beyond 2e.
     Beyond,
+    /// Quest Pro (or another headset) through Virtual Desktop.
+    VirtualDesktop,
+    /// Quest Pro / Pico through ALVR.
+    Alvr,
+    /// Quest Pro through Steam Link's face-tracking OSC.
+    SteamLink,
+    /// Pico 4 Pro / Enterprise through PICO Connect / Streaming Assistant.
+    Pico,
+    /// HTC Vive Pro Eye / Vive Facial Tracker through SRanipal.
+    SRanipal,
+    /// HTC Focus 3 / XR Elite / Focus Vision through Vive Streaming.
+    ViveStreaming,
+    /// PlayStation VR2 through PSVR2 Toolkit.
+    Psvr2,
+    /// Pimax Crystal (and others) through BrokenEye.
+    BrokenEye,
+    /// Varjo Aero / XR-3 / XR-4.
+    Varjo,
+    /// EyeTrackVR (DIY) OSC.
+    Etvr,
 }
 
 impl Source {
@@ -25,6 +45,16 @@ impl Source {
             Source::Frame => "Steam Frame (Babble)",
             Source::BabbleOsc => "Babble OSC",
             Source::Beyond => "Bigscreen Beyond 2e",
+            Source::VirtualDesktop => "Virtual Desktop",
+            Source::Alvr => "ALVR",
+            Source::SteamLink => "Steam Link",
+            Source::Pico => "PICO",
+            Source::SRanipal => "HTC SRanipal",
+            Source::ViveStreaming => "Vive Streaming",
+            Source::Psvr2 => "PS VR2",
+            Source::BrokenEye => "BrokenEye",
+            Source::Varjo => "Varjo",
+            Source::Etvr => "EyeTrackVR",
         }
     }
 }
@@ -95,6 +125,10 @@ impl Bridge {
     pub fn tick(&mut self, now: f64) -> Vec<Message> {
         if self.source.is_some_and(|(_, t)| now - t > QUIET_S) {
             crate::babble::neutral_eyes(&mut self.tracking);
+            // Face shapes rest too (eye shapes are the first four).
+            for v in &mut self.tracking.shapes[4..] {
+                *v = 0.0;
+            }
             self.source = None;
         }
         let Some(plan) = self.plan.as_mut() else {

@@ -156,9 +156,16 @@ impl Plan {
                 Kind::Binary => plan.bind_binary(avatar, d),
             }
         }
-        plan.native_gaze = !has_eye_param(avatar, &defs, |a| a.contains('X') || a.contains('Y'));
-        plan.native_closed =
-            !has_eye_param(avatar, &defs, |a| a.contains("Open") || a.contains("Lid"));
+        // VRCFaceTracking checks against v2 and the legacy *eye* names only
+        // (`IsEyeParameter`): a legacy lip name like `JawX` at the end of
+        // an `…Eye…` address must not switch built-in eye tracking off.
+        let mut eye_defs = params::v2();
+        eye_defs.extend(params::legacy_eye());
+        plan.native_gaze =
+            !has_eye_param(avatar, &eye_defs, |a| a.contains('X') || a.contains('Y'));
+        plan.native_closed = !has_eye_param(avatar, &eye_defs, |a| {
+            a.contains("Open") || a.contains("Lid")
+        });
         plan
     }
 
@@ -484,5 +491,60 @@ mod tests {
         t.shapes[shape::EYE_WIDE_RIGHT] = 0.5;
         assert!(sent(&plan.frame(&t, &mut pupils))
             .contains(&("EyesWidenToggle".into(), Arg::Bool(true))));
+    }
+
+    #[test]
+    fn face_params_go_through_the_same_machinery() {
+        let a = avatar(vec![
+            p("FT/v2/JawOpen", ParamType::Float),
+            p("FT/v2/MouthSmileLeft", ParamType::Float),
+            p("FT/v2/JawX1", ParamType::Bool),
+            p("FT/v2/JawX2", ParamType::Bool),
+            p("FT/v2/JawX4", ParamType::Bool),
+            p("FT/v2/JawXNegative", ParamType::Bool),
+            // Legacy SRanipal names, with and without a prefix.
+            p("FT/JawOpen", ParamType::Float),
+            p("TongueSteps", ParamType::Float),
+            // Ends in a legacy lip name but isn't one (no `/` before it),
+            // and must not count as an eye parameter either.
+            p("MyEyeJawX", ParamType::Float),
+        ]);
+        let mut plan = Plan::new(&a);
+        assert_eq!(plan.driven(), 8);
+        let mut t = Tracking::default();
+        t.shapes[shape::JAW_OPEN] = 0.8;
+        t.shapes[shape::MOUTH_CLOSED] = 0.3;
+        t.shapes[shape::JAW_LEFT] = 0.7;
+        t.shapes[shape::JAW_RIGHT] = 0.2;
+        t.shapes[shape::MOUTH_CORNER_PULL_LEFT] = 1.0;
+        let s = sent(&plan.frame(&t, &mut PupilRange::default()));
+        let float = |addr: &str| {
+            s.iter()
+                .find_map(|(a, v)| match v {
+                    Arg::Float(f) if a == addr => Some(*f),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{addr} not sent"))
+        };
+        assert_eq!(float("FT/v2/JawOpen"), 0.8);
+        assert!((float("FT/v2/MouthSmileLeft") - 0.8).abs() < 1e-6);
+        // Legacy JawOpen is gated by the closed lips.
+        assert!((float("FT/JawOpen") - 0.5).abs() < 1e-6);
+        assert_eq!(float("TongueSteps"), -1.0, "tongue fully in");
+        // JawX = -0.5: |v| 0.5 of 8 steps = 4 = 100b, plus the sign.
+        for (addr, want) in [
+            ("FT/v2/JawX1", false),
+            ("FT/v2/JawX2", false),
+            ("FT/v2/JawX4", true),
+            ("FT/v2/JawXNegative", true),
+        ] {
+            assert!(s.contains(&(addr.into(), Arg::Bool(want))), "{addr}");
+        }
+        assert!(!s.iter().any(|(a, _)| a == "MyEyeJawX"));
+        // No eye parameters: VRChat's own eye tracking keeps going.
+        assert!(s
+            .iter()
+            .any(|(a, _)| a == "/tracking/eye/LeftRightPitchYaw"));
+        assert!(s.iter().any(|(a, _)| a == "/tracking/eye/EyesClosedAmount"));
     }
 }

@@ -11,7 +11,7 @@ name = "rsfacetracking"
 path = "src/main.rs"
 
 [features]
-# Steam build (later).
+# Steam build (later): Steam delivers updates, so the in-app updater is off.
 steam = []
 
 [dependencies]
@@ -36,4 +36,18 @@ rsf-openvr.workspace = true
 wgpu-hal = { version = "0.19", features = ["dx12"] }
 d3d12 = "0.19"
 winapi = { version = "0.3", features = ["d3d12", "dxgi", "dxgitype", "dxgiformat", "unknwnbase"] }
-windows = { workspace = true, features = ["Win32_System_Threading", "Win32_Security", "Win32_System_Memory"] }
+windows = { workspace = true, features = [
+    "Win32_System_Threading",
+    "Win32_Security",
+    "Win32_System_Memory",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_Storage_FileSystem",
+    # The updater: WinHTTP for GitHub, CNG for SHA-256, the shell to open
+    # the release page / issues / logs.
+    "Win32_Networking_WinHttp",
+    "Win32_Security_Cryptography",
+    "Win32_System_Com",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }

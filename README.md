@@ -1,15 +1,18 @@
 # RSFaceTracking
 
-Eye and face tracking for VRChat: a small, private replacement for
+Eye and face tracking for VRChat: a small, fast replacement for
 VRCFaceTracking, in the RSOverlay family. Written in Rust.
 
-> Private work in progress. Steam release planned.
+> Early beta. Steam release planned. Tested on a Steam Frame; the other
+> headsets are built from their published formats and VRCFaceTracking's
+> behaviour, with tests, and should work. Reports welcome:
+> [issues](https://github.com/affectioned/RSFaceTracking/issues).
 
 ![Status: your eyes, the tracker and what VRChat gets](docs/store/dashboard-status.png)
 
 ## What it does
 
-It takes eye data from your headset and drives your VRChat avatar with it,
+It takes eye and face data from your headset and drives your VRChat avatar with it,
 the same way VRCFaceTracking does, so avatars built for VRCFaceTracking
 work unchanged:
 
@@ -22,25 +25,59 @@ work unchanged:
 - Finds VRChat and your current avatar on its own (OSCQuery), so it doesn't
   take port 9001 from other OSC apps
 
-### Headsets (phase 1)
+### Headsets
 
 | Headset | How | Setup |
 |---|---|---|
 | Steam Frame | Babble Frame Runtime's link (UDP 6767) | none: Babble's default output connects by itself |
-| Anything Babble | Babble OSC (UDP 8888) | desktop Baballonia, or the Frame's "Babble OSC" output |
+| Anything Babble (eyes and face) | Babble OSC (UDP 8888) | desktop Baballonia, or the Frame's "Babble OSC" output |
 | Bigscreen Beyond 2e | Bigscreen's eye-tracking client (shared memory) | turn on its "VRCFT" output, turn off its "VRChat OSC" |
+| Meta Quest Pro | Virtual Desktop (shared memory) | Streaming › Forward tracking data to PC |
+| Meta Quest Pro / PICO | ALVR (UDP 41463) | face tracking sink: VRCFaceTracking |
+| Meta Quest Pro | Steam Link face-tracking OSC (UDP 9015) | OSC on, share eye and face data, port 9015 |
+| PICO 4 Pro / Enterprise | PICO Connect / Streaming Assistant (UDP 29765 / 29763) | PICO Connect: `"faceTrackingTransferProtocol": 2` under `"lab"` in its settings.json |
+| HTC Vive Pro Eye, Vive Facial Tracker | SRanipal (your installed `SRanipal.dll`) | SRanipal runtime running |
+| HTC Focus 3, XR Elite, Focus Vision | Vive Streaming (your installed `VS_PC_SDK.dll`) | VIVE Hub 1.6.6+ / Business Streaming 1.15.5+ |
+| PlayStation VR2 | PSVR2 Toolkit | its eye tracking on |
+| Pimax Crystal / Crystal Super | BrokenEye (TCP 5555) | Pimax Play calibration, BrokenEye running |
+| Varjo Aero / XR-3 / XR-4 | your installed `VarjoLib.dll` | Varjo Base › Allow eye tracking |
+| EyeTrackVR (DIY) | its OSC (UDP 8889) | VRCFT v2 output to port 8889 |
 
-Quit VRCFaceTracking first: both listen on the same ports. Mouth and face
-shapes, and more headsets, come in later phases.
+Each headset's card on the Sources tab shows whether it's connected or
+what it's waiting for. Steam Frame, Beyond and PS VR2 are eye tracking
+only; the others also send face expressions. Only the Steam Frame has
+been tested on real hardware so far: the rest are built from their
+published formats and the VRCFaceTracking modules' behaviour, with
+tests on recorded-format sample data, and should work.
+
+Quit VRCFaceTracking first: both listen on the same ports.
 
 Everything is in RSFaceTracking's tab in the SteamVR dashboard. Without
 SteamVR it keeps bridging in the background.
 
 ## Privacy and security
 
-- No telemetry and no network access beyond your own PC and, for the
-  Steam Frame, your headset on your local network
-- Bigscreen's shared memory is opened read-only and never created by us
+- No telemetry. Tracking stays on your own PC and, for the Steam Frame,
+  your local network (the link to your headset). The only thing that
+  goes online is the update check, and exactly this:
+  - one anonymous HTTPS GET to
+    `api.github.com/repos/affectioned/RSFaceTracking/releases` at start
+    and every 6 hours, to see which version is newest. It carries a
+    generic `RSFaceTracking` User-Agent and nothing about you, your PC,
+    your headset or your face
+  - a download from this repository's GitHub releases, only when you
+    press **Install update** (the exe and its `.sha256`; the exe is
+    checked against it before it replaces the old one)
+  - **Report a problem** and **Release page** open your browser; nothing
+    is sent until you submit the issue yourself
+
+  Turn the check off in About › *Check at start and every 6 hours*.
+  Local builds and the Steam build never check.
+- Trackers are read from your own PC only: local ports (127.0.0.1 where
+  the sender allows it), and shared memory (Bigscreen, Virtual Desktop,
+  EyeTrackVR) opened read-only and never created by us
+- No vendor software is included: for HTC, PS VR2 and Varjo it loads the
+  copy already installed on your PC (or one you point it at)
 - Settings and the log stay in `%APPDATA%\RSFaceTracking`
 - `unsafe` only at FFI boundaries; OpenVR vtable slots are pinned by
   compile-time asserts against Valve's official headers
@@ -65,6 +102,8 @@ cargo test --workspace         # no headset, VRChat or GPU needed; see docs/TEST
 target/debug/rsfacetracking.exe --screenshot docs/store   # the dashboard as PNGs
 ```
 
+Releases: [docs/RELEASING.md](docs/RELEASING.md) (tag, notes, in-app updates).
+
 Run it once with SteamVR running: it registers itself and starts with
 SteamVR from then on.
 
@@ -73,7 +112,7 @@ SteamVR from then on.
 ```
 crates/
 ├── rsf-osc/      OSC 1.0 encode / decode
-├── rsf-core/     tracking model, sources (Babble, Frame link, Beyond), VRChat output rules
+├── rsf-core/     tracking model, source formats (one module per headset), VRChat output rules
 ├── rsf-vrchat/   OSCQuery / mDNS, avatar discovery
 ├── rsf-openvr/   hand-rolled OpenVR bindings (shared with the RS family)
 └── rsf-app/      the bridge thread, the dashboard tab
@@ -87,9 +126,11 @@ The avatar parameter names, value formulas, binary encoding and native
 blob layout are ported from
 [VRCFaceTracking](https://github.com/benaclejames/VRCFaceTracking)
 (Apache-2.0, see [docs/VRCFaceTracking-LICENSE.txt](docs/VRCFaceTracking-LICENSE.txt)),
-so avatars behave identically. The Babble (Babble Frame Runtime, Baballonia)
-and Bigscreen inputs are implemented from their wire formats only; none of
-their code is used.
+so avatars behave identically. The headset inputs are ported from, or
+follow, MIT / Apache / HTC-licensed reference modules, or are built from
+the senders' wire formats only: see
+[docs/THIRD-PARTY.md](docs/THIRD-PARTY.md) for every source and HTC's
+required notice.
 
 Bundled third-party assets keep their own licences:
 

@@ -1,11 +1,13 @@
 //! SteamVR: our dashboard tab (drawn only while it's open), auto-launch
 //! with SteamVR, and quitting with it. The bridge runs on its own thread
-//! either way.
+//! either way, and so does the update check (this loop only reads what
+//! it found).
 
 use crate::engine::Shared;
 use crate::gpu::{Gpu, Panel};
 use crate::settings::Settings;
-use crate::ui::{Page, View};
+use crate::ui::{Action, Page, View};
+use crate::update::{self, Updater};
 use anyhow::{Context, Result};
 use rsf_openvr::OpenVr;
 use std::path::Path;
@@ -56,12 +58,15 @@ fn register(vr: &OpenVr, dir: &Path) {
     }
 }
 
-/// Run until SteamVR quits. `restart` is called with new settings when
-/// the user changes them (the bridge restarts on them).
+/// Run until SteamVR quits, or the user restarts on an installed update
+/// (the new copy is already started then). `restart` is called with new
+/// settings when the user changes what the bridge uses (it restarts on
+/// them).
 pub fn run(
     settings_path: &Path,
     mut s: Settings,
     status: &Shared,
+    updater: &mut Updater,
     mut restart: impl FnMut(&Settings),
 ) -> Result<()> {
     let vr = OpenVr::init().context("starting OpenVR")?;
@@ -97,6 +102,8 @@ pub fn run(
     // Laser wobble must not turn clicks into drags.
     let mut steady = crate::steady::Steady::default();
     let mut last_draw = Instant::now() - Duration::from_secs(1);
+    let mut updater_at = Instant::now() - Duration::from_secs(1);
+    let mut restart_for_update = false;
     loop {
         if !icon_ok && icon_tries < 30 && icon_at <= Instant::now() {
             icon_tries += 1;
@@ -126,6 +133,11 @@ pub fn run(
                 K::Enter => {}
             }
         }
+        // A few mutex reads: what the update thread found, if anything.
+        if updater_at.elapsed() >= Duration::from_millis(250) {
+            updater_at = Instant::now();
+            updater.tick(&s.updates);
+        }
         let shown = dashboard_open && overlay.is_active_dashboard(dash);
         // Live eyes: redraw at ~30 Hz while shown, at once on input.
         if shown && (!pending.is_empty() || last_draw.elapsed() > Duration::from_millis(33)) {
@@ -136,14 +148,15 @@ pub fn run(
                 events: std::mem::take(&mut pending),
                 ..Default::default()
             };
-            let mut changed = false;
+            let before = s.clone();
+            let mut acts = Vec::new();
             panel.render(&gpu, raw, |ctx| {
-                changed = page.show(
+                acts = page.show(
                     ctx,
                     &mut s,
                     &View {
                         status: &st,
-                        version: env!("CARGO_PKG_VERSION"),
+                        update: &updater.state,
                     },
                 )
             });
@@ -153,14 +166,39 @@ pub fn run(
                     warn!("dashboard texture: {e}");
                 }
             }
-            if changed {
+            if s != before {
                 if let Err(e) = s.save(settings_path) {
                     warn!("saving settings: {e:#}");
                 }
-                restart(&s);
+                // Update preferences alone leave the bridge running.
+                if s.bridge_differs(&before) {
+                    restart(&s);
+                }
+            }
+            for act in acts {
+                match act {
+                    Action::CheckUpdates => updater.check_now(),
+                    Action::InstallUpdate => updater.install(&s.updates),
+                    // The new copy waits for this one to exit (see main).
+                    Action::RestartForUpdate => match update::spawn_updated() {
+                        Ok(()) => restart_for_update = true,
+                        Err(e) => warn!("restarting on the new version: {e:#}"),
+                    },
+                    Action::OpenReleasePage(url) => {
+                        if !update::open_release_page(&url) {
+                            warn!("not a release page: {url}");
+                        }
+                    }
+                    Action::ReportProblem => update::open_issues(),
+                    Action::OpenLogs => update::open_logs_folder(),
+                }
             }
         } else if !shown {
             pending.clear();
+        }
+        if restart_for_update {
+            info!("restarting on the new version");
+            break;
         }
         std::thread::sleep(Duration::from_millis(if shown { 11 } else { 50 }));
     }

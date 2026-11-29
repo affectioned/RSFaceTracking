@@ -1,0 +1,134 @@
+name: Release
+
+# Push a version tag to build and publish a release:
+#   git tag v0.1.0         && git push origin v0.1.0          -> stable release
+#   git tag v0.1.0-beta.1  && git push origin v0.1.0-beta.1   -> pre-release (testers)
+# The tag must match the workspace version in Cargo.toml (without the
+# pre-release suffix, e.g. v0.1.0-beta.1 needs version = "0.1.0").
+# See docs/RELEASING.md.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  github:
+    name: GitHub release (Windows x64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check tag matches Cargo version
+        shell: bash
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          core="${tag%%-*}"
+          version=$(grep -m1 '^version' Cargo.toml | sed -E 's/version = "(.*)"/\1/')
+          if [ "$core" != "$version" ]; then
+            echo "::error::tag $GITHUB_REF_NAME doesn't match Cargo.toml version $version"
+            exit 1
+          fi
+
+      - name: Test
+        run: cargo test --workspace --locked
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Build
+        shell: bash
+        # The full tag (with -beta.N) and commit are stamped into the exe:
+        # shown in the dashboard footer and About, `--version` and the log,
+        # and what the in-app update check compares against.
+        run: |
+          export RSF_VERSION="${GITHUB_REF_NAME#v}"
+          export RSF_COMMIT="${GITHUB_SHA::7}"
+          # This version's notes, shown in About as "What's new".
+          if [ -f "docs/releases/${GITHUB_REF_NAME}.md" ]; then
+            export RSF_NOTES="$(cat "docs/releases/${GITHUB_REF_NAME}.md")"
+          fi
+          cargo build --release --locked -p rsf-app
+
+      - name: Package
+        shell: bash
+        # The zip carries the licences and the third-party notices
+        # (VRCFaceTracking's Apache-2.0 licence, HTC's notice).
+        run: |
+          name="RSFaceTracking-${GITHUB_REF_NAME}-windows-x64"
+          mkdir -p "dist/$name"
+          cp target/release/rsfacetracking.exe README.md LICENSE-MIT LICENSE-APACHE \
+            docs/THIRD-PARTY.md docs/VRCFaceTracking-LICENSE.txt "dist/$name/"
+          cd dist
+          7z a -tzip "$name.zip" "$name" > /dev/null
+          sha256sum "$name.zip" > "$name.zip.sha256"
+          # The bare exe + checksum: what the in-app updater downloads.
+          cp "$name/rsfacetracking.exe" "$name.exe"
+          sha256sum "$name.exe" > "$name.exe.sha256"
+          echo "ASSET=dist/$name.zip" >> "$GITHUB_ENV"
+          echo "EXE=dist/$name.exe" >> "$GITHUB_ENV"
+
+      - name: Publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pre=""
+          case "$GITHUB_REF_NAME" in *-*) pre="--prerelease" ;; esac
+          # Hand-written notes in docs/releases/<tag>.md (write them before
+          # tagging); GitHub's generated list only as a fallback.
+          notes="docs/releases/${GITHUB_REF_NAME}.md"
+          if [ -f "$notes" ]; then
+            notes_arg=(--notes-file "$notes")
+          else
+            notes_arg=(--generate-notes)
+          fi
+          gh release create "$GITHUB_REF_NAME" "$ASSET" "$ASSET.sha256" "$EXE" "$EXE.sha256" \
+            --title "RSFaceTracking $GITHUB_REF_NAME" "${notes_arg[@]}" $pre
+
+  steam:
+    # Off until the Steam app exists. To turn on: set the repository
+    # variable STEAM_ENABLED=true plus STEAM_APP_ID, and the secrets
+    # STEAM_USERNAME / STEAM_CONFIG_VDF (docs/RELEASING.md). Uploads go to
+    # a beta branch only; going live stays a manual click in Steamworks.
+    name: Steam upload (beta branch)
+    if: vars.STEAM_ENABLED == 'true'
+    needs: github
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build (Steam)
+        shell: bash
+        run: |
+          export RSF_VERSION="${GITHUB_REF_NAME#v}"
+          export RSF_COMMIT="${GITHUB_SHA::7}"
+          if [ -f "docs/releases/${GITHUB_REF_NAME}.md" ]; then
+            export RSF_NOTES="$(cat "docs/releases/${GITHUB_REF_NAME}.md")"
+          fi
+          cargo build --release --locked -p rsf-app --features steam
+      - name: Stage depot
+        shell: bash
+        run: |
+          mkdir -p steam-depot
+          cp target/release/rsfacetracking.exe README.md LICENSE-MIT LICENSE-APACHE \
+            docs/THIRD-PARTY.md docs/VRCFaceTracking-LICENSE.txt steam-depot/
+      - uses: game-ci/steam-deploy@v3
+        with:
+          username: ${{ secrets.STEAM_USERNAME }}
+          configVdf: ${{ secrets.STEAM_CONFIG_VDF }}
+          appId: ${{ vars.STEAM_APP_ID }}
+          buildDescription: ${{ github.ref_name }}
+          rootPath: steam-depot
+          depot1Path: .
+          releaseBranch: ${{ vars.STEAM_BETA_BRANCH || 'testers' }}

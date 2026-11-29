@@ -1,9 +1,11 @@
-//! The dashboard tab: what's tracking, what VRChat gets, and which
-//! trackers to listen for. RSOverlay's design (see `theme`).
+//! The dashboard tab: what's tracking, what VRChat gets, which trackers
+//! to listen for, and About (version, updates, help). RSOverlay's design
+//! (see `theme`).
 
 use crate::engine::Status;
 use crate::settings::Settings;
 use crate::theme::*;
+use crate::update::{self, Install, Mode, Release};
 use egui::{Color32, RichText};
 use rsf_core::bridge::Source;
 use rsf_core::tracking::{shape, Eye};
@@ -13,43 +15,70 @@ pub enum Tab {
     #[default]
     Status,
     Sources,
+    Settings,
+    About,
 }
 
 impl Tab {
-    const ALL: [Tab; 2] = [Tab::Status, Tab::Sources];
+    const ALL: [Tab; 4] = [Tab::Status, Tab::Sources, Tab::Settings, Tab::About];
     pub fn label(self) -> &'static str {
         match self {
             Tab::Status => "Status",
             Tab::Sources => "Sources",
+            Tab::Settings => "Settings",
+            Tab::About => "About",
         }
     }
     fn icon(self) -> egui::ImageSource<'static> {
         match self {
             Tab::Status => icons::STATUS,
             Tab::Sources => icons::SOURCES,
+            Tab::Settings => icons::SETTINGS,
+            Tab::About => icons::ABOUT,
         }
     }
+}
+
+/// Something the page asks the app to do (settings changes aren't
+/// actions: the app sees them by comparing).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Action {
+    /// Ask GitHub for a newer version now.
+    CheckUpdates,
+    /// Download, verify and swap in the offered version.
+    InstallUpdate,
+    /// Start the installed version and quit this one.
+    RestartForUpdate,
+    /// A release page (or the list of them) in the browser.
+    OpenReleasePage(String),
+    /// A new GitHub issue with the version filled in.
+    ReportProblem,
+    /// The folder with rsfacetracking.log.
+    OpenLogs,
 }
 
 #[derive(Default)]
 pub struct Page {
     pub tab: Tab,
+    /// Screenshots only: start the page scrolled down this far (points).
+    pub scroll: Option<f32>,
 }
 
 pub struct View<'a> {
     pub status: &'a Status,
-    pub version: &'a str,
+    /// Updates: this build's kind, what the last check found, the install.
+    pub update: &'a update::State,
 }
 
 impl Page {
     pub fn on(tab: Tab) -> Page {
-        Page { tab }
+        Page { tab, scroll: None }
     }
 
-    /// Draw; returns true when the settings changed (the bridge restarts
-    /// with them).
-    pub fn show(&mut self, ctx: &egui::Context, s: &mut Settings, v: &View) -> bool {
-        let before = s.clone();
+    /// Draw; returns what the user asked for. Settings are edited in
+    /// place (the app compares them to see what changed).
+    pub fn show(&mut self, ctx: &egui::Context, s: &mut Settings, v: &View) -> Vec<Action> {
+        let mut out = Vec::new();
         let root = egui::Frame::none().fill(BG_ROOT);
         egui::TopBottomPanel::bottom("panel-bar")
             .frame(root.inner_margin(egui::Margin {
@@ -75,7 +104,25 @@ impl Page {
                             .color(FG_MUTED)
                             .size(SIZE_BODY),
                     );
-                    ui.label(RichText::new(v.version).color(FG_FAINT).size(SIZE_CAPTION));
+                    // Version in view, so screenshots in bug reports carry it.
+                    ui.label(
+                        RichText::new(update::CURRENT)
+                            .color(FG_FAINT)
+                            .size(SIZE_CAPTION),
+                    );
+                    // A newer version: say so on every tab; a click goes to About.
+                    if let Some(text) = update_notice(v.update, &s.updates) {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let b = egui::Button::new(
+                                RichText::new(text).color(ACCENT).size(SIZE_BODY),
+                            )
+                            .frame(false);
+                            let r = ui.add(b).on_hover_cursor(egui::CursorIcon::PointingHand);
+                            if track(ui, "Update notice", r).clicked() {
+                                self.tab = Tab::About;
+                            }
+                        });
+                    }
                 });
             });
         egui::SidePanel::left("nav")
@@ -88,7 +135,10 @@ impl Page {
                 top: 14.0,
                 bottom: 16.0,
             }))
-            .show(ctx, |ui| self.nav_rail(ui));
+            .show(ctx, |ui| {
+                let dot = v.update.offered(&s.updates).is_some();
+                self.nav_rail(ui, dot)
+            });
         egui::TopBottomPanel::top("header")
             .frame(root.inner_margin(egui::Margin {
                 left: 20.0,
@@ -107,21 +157,28 @@ impl Page {
             }))
             .show(ctx, |ui| {
                 ui.set_clip_rect(ui.max_rect());
-                egui::ScrollArea::vertical()
+                let mut area = egui::ScrollArea::vertical()
                     .id_source(("page", self.tab.label()))
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        page_title(ui, self.tab.label());
-                        match self.tab {
-                            Tab::Status => status_page(ui, v.status),
-                            Tab::Sources => sources_page(ui, s, v.status),
-                        }
-                    });
+                    .auto_shrink([false, false]);
+                if let Some(y) = self.scroll {
+                    area = area.vertical_scroll_offset(y);
+                }
+                area.show(ui, |ui| {
+                    page_title(ui, self.tab.label());
+                    match self.tab {
+                        Tab::Status => status_page(ui, v.status),
+                        Tab::Sources => sources_page(ui, s, v.status),
+                        Tab::Settings => settings_page(ui, s),
+                        Tab::About => about_page(ui, s, v, &mut out),
+                    }
+                });
             });
-        *s != before
+        out
     }
 
-    fn nav_rail(&mut self, ui: &mut egui::Ui) {
+    /// Wordmark, then the labelled destinations with a rose-tinted
+    /// highlight under the current one. `update_dot`: a dot on About.
+    fn nav_rail(&mut self, ui: &mut egui::Ui, update_dot: bool) {
         let edge = ui.max_rect().right() + 6.0;
         ui.painter().line_segment(
             [
@@ -176,6 +233,10 @@ impl Page {
                 font,
                 tint,
             );
+            if t == Tab::About && update_dot {
+                let at = egui::pos2(rect.right() - 18.0, rect.center().y);
+                ui.painter().circle_filled(at, 4.0, ACCENT);
+            }
             if track(
                 ui,
                 t.label(),
@@ -219,17 +280,85 @@ pub fn summary(st: &Status) -> (Color32, String) {
 fn status_page(ui: &mut egui::Ui, st: &Status) {
     ui.columns(2, |c| {
         card(&mut c[0], icons::EYE, "Your eyes", |ui| {
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 150.0), egui::Sense::hover());
+            let (rect, _) = ui.allocate_exact_size(
+                egui::vec2(ui.available_width(), 104.0),
+                egui::Sense::hover(),
+            );
             let live = st.source.is_some();
             let t = &st.tracking;
             let w = rect.width() / 2.0;
             // Mirror view: your right eye on the left, like a mirror.
-            draw_eye(ui.painter(), egui::Rect::from_min_size(rect.min, egui::vec2(w, rect.height())), &t.right, t.shapes[shape::EYE_WIDE_RIGHT], live);
-            draw_eye(ui.painter(), egui::Rect::from_min_size(rect.min + egui::vec2(w, 0.0), egui::vec2(w, rect.height())), &t.left, t.shapes[shape::EYE_WIDE_LEFT], live);
-            let pupils = if t.left.pupil_mm > 0.0 { format!("pupils {:.1} / {:.1} mm", t.right.pupil_mm, t.left.pupil_mm) } else { "no pupil data".into() };
-            note(ui, &format!("Open {:.0} % / {:.0} % · {pupils}", t.right.openness * 100.0, t.left.openness * 100.0));
+            draw_eye(
+                ui.painter(),
+                egui::Rect::from_min_size(rect.min, egui::vec2(w, rect.height())),
+                &t.right,
+                t.shapes[shape::EYE_WIDE_RIGHT],
+                live,
+            );
+            draw_eye(
+                ui.painter(),
+                egui::Rect::from_min_size(
+                    rect.min + egui::vec2(w, 0.0),
+                    egui::vec2(w, rect.height()),
+                ),
+                &t.left,
+                t.shapes[shape::EYE_WIDE_LEFT],
+                live,
+            );
+            let pupils = if t.left.pupil_mm > 0.0 {
+                format!("pupils {:.1} / {:.1} mm", t.right.pupil_mm, t.left.pupil_mm)
+            } else {
+                "no pupil data".into()
+            };
+            note(
+                ui,
+                &format!(
+                    "Open {:.0} % / {:.0} % · {pupils}",
+                    t.right.openness * 100.0,
+                    t.left.openness * 100.0
+                ),
+            );
         });
-        card(&mut c[1], icons::HEADSET, "Tracker", |ui| {
+        card(&mut c[1], icons::FACE, "Your face", |ui| {
+            let t = &st.tracking;
+            let live = st.source.is_some() && crate::face::has_face(t);
+            ui.horizontal(|ui| {
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::vec2(150.0, 172.0), egui::Sense::hover());
+                crate::face::draw(ui.painter(), rect, t, live);
+                ui.vertical(|ui| {
+                    let top = crate::face::top_shapes(t, 4);
+                    if top.is_empty() {
+                        ui.label(body_muted(if st.source.is_some() {
+                            "No face data: this tracker sends eyes only"
+                        } else {
+                            "No face data yet"
+                        }));
+                    }
+                    for (name, v) in top {
+                        ui.label(
+                            RichText::new(crate::face::pretty(name))
+                                .size(SIZE_CAPTION)
+                                .color(FG_MUTED),
+                        );
+                        let (r, _) = ui.allocate_exact_size(
+                            egui::vec2(ui.available_width().min(260.0), 8.0),
+                            egui::Sense::hover(),
+                        );
+                        ui.painter().rect_filled(r, 4.0, STROKE_CARD);
+                        ui.painter().rect_filled(
+                            egui::Rect::from_min_size(r.min, egui::vec2(r.width() * v, r.height())),
+                            4.0,
+                            ACCENT,
+                        );
+                    }
+                });
+            });
+        });
+    });
+    // Second row: where the data comes from and where it goes.
+    ui.columns(2, |c| {
+        card(&mut c[0], icons::HEADSET, "Tracker", |ui| {
             match st.source {
                 Some(s) => {
                     ui.label(RichText::new(s.label()).font(medium(SIZE_BODY + 2.0)).color(ACCENT));
@@ -238,7 +367,7 @@ fn status_page(ui: &mut egui::Ui, st: &Status) {
                     }
                 }
                 None => {
-                    ui.label(body_muted("No eye data yet"));
+                    ui.label(body_muted("No tracking data yet"));
                     note(ui, "Start Babble (Steam Frame) or the Bigscreen eye-tracking app with its VRCFaceTracking output on.");
                 }
             }
@@ -322,6 +451,19 @@ fn draw_eye(p: &egui::Painter, area: egui::Rect, e: &Eye, widen: f32, live: bool
     }
 }
 
+fn settings_page(ui: &mut egui::Ui, s: &mut Settings) {
+    ui.columns(2, |c| {
+        card(&mut c[0], icons::EYE, "Smoothing", |ui| {
+            ui.horizontal(|ui| {
+                for l in rsf_core::smooth::Smoothing::ALL {
+                    ui.selectable_value(&mut s.smoothing, l, l.label());
+                }
+            });
+            note(ui, "Calms the tracker's jitter so your eyes rest like real ones; quick glances still land fast. Natural suits most people.");
+        });
+    });
+}
+
 fn sources_page(ui: &mut egui::Ui, s: &mut Settings, st: &Status) {
     let live = |src: Source| st.source == Some(src);
     ui.columns(2, |c| {
@@ -342,14 +484,6 @@ fn sources_page(ui: &mut egui::Ui, s: &mut Settings, st: &Status) {
             });
             note(ui, "Desktop Baballonia, or the Frame's \"Babble OSC\" output.");
         });
-        card(&mut c[1], icons::EYE, "Smoothing", |ui| {
-            ui.horizontal(|ui| {
-                for l in rsf_core::smooth::Smoothing::ALL {
-                    ui.selectable_value(&mut s.smoothing, l, l.label());
-                }
-            });
-            note(ui, "Calms the tracker's jitter so your eyes rest like real ones; quick glances still land fast. Natural suits most people.");
-        });
         card(&mut c[1], icons::HEADSET, "Bigscreen Beyond 2e", |ui| {
             let r = ui.checkbox(&mut s.sources.beyond, "Beyond eye tracking");
             track(ui, "Beyond", r);
@@ -359,6 +493,342 @@ fn sources_page(ui: &mut egui::Ui, s: &mut Settings, st: &Status) {
             }
         });
     });
+    // More headsets: one card per family.
+    let state = |ui: &mut egui::Ui, src: Source| {
+        if live(src) {
+            ui.label(RichText::new(format!("Connected: {}", src.label())).color(ACCENT));
+        } else if let Some((_, n)) = st.notes.iter().find(|(s, _)| *s == src) {
+            ui.label(
+                RichText::new(format!("{}: {n}", src.label()))
+                    .size(SIZE_CAPTION)
+                    .color(FG_MUTED),
+            );
+        }
+    };
+    let path_row = |ui: &mut egui::Ui, label: &str, v: &mut String| {
+        ui.horizontal(|ui| {
+            ui.label(body_muted(label));
+            ui.add(
+                egui::TextEdit::singleline(v)
+                    .hint_text("found automatically")
+                    .desired_width(260.0),
+            );
+        });
+    };
+    ui.columns(2, |c| {
+        card(&mut c[0], icons::HEADSET, "Meta Quest Pro", |ui| {
+            let r = ui.checkbox(&mut s.sources.virtual_desktop, "Virtual Desktop");
+            track(ui, "Virtual Desktop", r);
+            state(ui, Source::VirtualDesktop);
+            let r = ui.checkbox(&mut s.sources.alvr, "ALVR");
+            track(ui, "ALVR", r);
+            state(ui, Source::Alvr);
+            let r = ui.checkbox(&mut s.sources.steam_link, "Steam Link");
+            track(ui, "Steam Link", r);
+            state(ui, Source::SteamLink);
+            note(ui, "Virtual Desktop: Streaming › Forward tracking data to PC. ALVR: face tracking sink VRCFaceTracking. Steam Link: OSC on, share eye and face data, port 9015.");
+        });
+        card(&mut c[0], icons::HEADSET, "HTC Vive", |ui| {
+            let r = ui.checkbox(&mut s.sources.sranipal, "Vive Pro Eye / Facial Tracker (SRanipal)");
+            track(ui, "SRanipal", r);
+            state(ui, Source::SRanipal);
+            path_row(ui, "SRanipal.dll", &mut s.sources.sranipal_dll);
+            let r = ui.checkbox(&mut s.sources.vive_streaming, "Focus 3 / XR Elite / Focus Vision (Vive Streaming)");
+            track(ui, "Vive Streaming", r);
+            state(ui, Source::ViveStreaming);
+            path_row(ui, "VS_PC_SDK.dll", &mut s.sources.vive_streaming_dll);
+            note(ui, "Uses HTC's own files from your SRanipal / VIVE Hub install (or VRCFaceTracking's HTC modules). Turn off VIVE's own \"send to VRChat\" so values don't arrive twice.");
+        });
+        card(&mut c[0], icons::HEADSET, "Pimax", |ui| {
+            let r = ui.checkbox(&mut s.sources.brokeneye, "Crystal / Crystal Super (BrokenEye)");
+            track(ui, "BrokenEye", r);
+            state(ui, Source::BrokenEye);
+            note(ui, "Calibrate eye tracking in Pimax Play, then run BrokenEye.");
+        });
+        card(&mut c[1], icons::HEADSET, "PICO 4 Pro / Enterprise", |ui| {
+            let r = ui.checkbox(&mut s.sources.pico, "PICO Connect / Streaming Assistant");
+            track(ui, "PICO", r);
+            state(ui, Source::Pico);
+            note(ui, "Turn on eye and face tracking in the headset's LAB settings. PICO Connect: with it closed, set \"faceTrackingTransferProtocol\": 2 under \"lab\" in %APPDATA%\\PICO Connect\\settings.json, then start it again.");
+        });
+        card(&mut c[1], icons::HEADSET, "PlayStation VR2", |ui| {
+            let r = ui.checkbox(&mut s.sources.psvr2, "PSVR2 Toolkit");
+            track(ui, "PS VR2", r);
+            state(ui, Source::Psvr2);
+            note(ui, "Install PSVR2 Toolkit and turn on its eye tracking, then start SteamVR with the headset once.");
+        });
+        card(&mut c[1], icons::HEADSET, "Varjo", |ui| {
+            let r = ui.checkbox(&mut s.sources.varjo, "Aero / XR-3 / XR-4");
+            track(ui, "Varjo", r);
+            state(ui, Source::Varjo);
+            path_row(ui, "VarjoLib.dll", &mut s.sources.varjo_dll);
+            note(ui, "Varjo Base › Allow eye tracking.");
+        });
+        card(&mut c[1], icons::WIFI, "EyeTrackVR", |ui| {
+            let r = ui.checkbox(&mut s.sources.etvr, "EyeTrackVR OSC");
+            track(ui, "EyeTrackVR", r);
+            state(ui, Source::Etvr);
+            note(ui, "Send its VRCFT v2 OSC output to port 8889 (not straight to VRChat).");
+        });
+    });
+}
+
+// ── About: version, updates, release notes, help ──────────────────────
+
+/// The footer's line when a newer version is waiting.
+fn update_notice(u: &update::State, prefs: &crate::settings::UpdatesCfg) -> Option<String> {
+    let r = u.offered(prefs)?;
+    Some(match &u.install {
+        Install::Ready(tag) => format!("{tag} installed: restart RSFaceTracking to finish"),
+        Install::Downloading { .. } | Install::Installing => format!("Installing {}…", r.tag),
+        _ if r.prerelease => format!("Test build {} available", r.tag),
+        _ => format!("RSFaceTracking {} available", r.tag),
+    })
+}
+
+fn about_page(ui: &mut egui::Ui, s: &mut Settings, v: &View, out: &mut Vec<Action>) {
+    ui.columns(2, |c| {
+        card(&mut c[0], icons::UPDATE, "Updates", |ui| {
+            // The version first: what a bug report needs.
+            ui.horizontal(|ui| {
+                ui.label(body_muted("Version"));
+                ui.label(RichText::new(update::CURRENT).font(medium(SIZE_BODY)).color(FG_PRIMARY));
+                if let Some(commit) = update::COMMIT {
+                    ui.label(caption(&format!("commit {commit}")));
+                }
+            });
+            updates_card(ui, s, v.update, out);
+        });
+        card(&mut c[1], icons::HELP, "Something wrong?", |ui| {
+            ui.label(body_muted("Report it with your version and headset filled in, and attach rsfacetracking.log from the logs folder. It starts fresh each run, so grab it before restarting SteamVR."));
+            ui.horizontal_wrapped(|ui| {
+                let r = ui.button("Report a problem").on_hover_text("Opens a new GitHub issue in your browser");
+                if track(ui, "Report a problem", r).clicked() {
+                    out.push(Action::ReportProblem);
+                }
+                let r = ui.button("Open logs folder");
+                if track(ui, "Open logs", r).clicked() {
+                    out.push(Action::OpenLogs);
+                }
+            });
+        });
+        card(&mut c[1], icons::NOTES, "What's new", |ui| {
+            match update::NOTES.filter(|n| !n.trim().is_empty()) {
+                Some(notes) => notes_ui(ui, notes),
+                None => {
+                    ui.label(body_muted("Release builds show their release notes here."));
+                    let r = ui.button("All releases");
+                    if track(ui, "All releases", r).clicked() {
+                        out.push(Action::OpenReleasePage(update::RELEASES_URL.into()));
+                    }
+                }
+            }
+        });
+    });
+}
+
+fn updates_card(ui: &mut egui::Ui, s: &mut Settings, u: &update::State, out: &mut Vec<Action>) {
+    match u.mode {
+        Mode::Dev => {
+            ui.label(body_muted(
+                "Local build: no update checks. Release builds ask GitHub for new versions.",
+            ));
+            return;
+        }
+        Mode::Steam => {
+            ui.label(body_muted("Steam keeps RSFaceTracking up to date."));
+            return;
+        }
+        Mode::Github => {}
+    }
+    match (u.offered(&s.updates).cloned(), &u.status) {
+        (Some(r), _) => available_ui(ui, s, u, &r, out),
+        (None, update::Status::Checking) => {
+            ui.label(body_muted("Checking…"));
+        }
+        (None, update::Status::Failed(_)) => {
+            ui.label(body_muted(
+                "Couldn't reach GitHub. RSFaceTracking tries again later.",
+            ));
+        }
+        (None, update::Status::UpToDate | update::Status::Available(_)) => {
+            ui.label(body_muted("You're up to date."));
+        }
+        (None, update::Status::Idle) => {
+            ui.label(body_muted("Not checked yet."));
+        }
+    }
+    ui.add_space(2.0);
+    let checking = u.status == update::Status::Checking;
+    let r = ui.add_enabled(!checking, egui::Button::new("Check now"));
+    if track(ui, "Check now", r).clicked() {
+        out.push(Action::CheckUpdates);
+    }
+    let r = ui.checkbox(&mut s.updates.check, "Check at start and every 6 hours");
+    track(ui, "Check automatically", r);
+    let r = ui
+        .checkbox(&mut s.updates.prereleases, "Include test builds")
+        .on_hover_text(
+            "Pre-release builds for testers. During the beta, every RSFaceTracking release is one.",
+        );
+    track(ui, "Include test builds", r);
+    note(
+        ui,
+        "Only asks GitHub which version is newest. Nothing installs until you press Install.",
+    );
+}
+
+/// A newer version: its notes, then Install (with progress) or its page.
+fn available_ui(
+    ui: &mut egui::Ui,
+    s: &mut Settings,
+    u: &update::State,
+    r: &Release,
+    out: &mut Vec<Action>,
+) {
+    let kind = if r.prerelease {
+        "Test build"
+    } else {
+        "Version"
+    };
+    ui.label(
+        RichText::new(format!("{kind} {} is available", r.tag))
+            .font(medium(SIZE_BODY + 1.0))
+            .color(ACCENT),
+    );
+    if !r.notes.trim().is_empty() {
+        egui::CollapsingHeader::new(body_muted(&format!("What's new in {}", r.tag)))
+            .id_source(("whats-new", r.tag.as_str()))
+            .show(ui, |ui| notes_ui(ui, &r.notes));
+    }
+    let mb = |b: u64| b as f32 / (1024.0 * 1024.0);
+    match &u.install {
+        Install::Downloading { done, total } => {
+            let (frac, text) = match total.filter(|t| *t > 0) {
+                Some(t) => (
+                    (*done as f32 / t as f32).clamp(0.0, 1.0),
+                    format!("Downloading {:.1} / {:.1} MB", mb(*done), mb(t)),
+                ),
+                None => (0.0, format!("Downloading {:.1} MB", mb(*done))),
+            };
+            ui.add(
+                egui::ProgressBar::new(frac)
+                    .text(text)
+                    .animate(total.is_none()),
+            );
+        }
+        Install::Installing => {
+            ui.add(egui::ProgressBar::new(1.0).text("Checking and installing…"));
+        }
+        Install::Ready(tag) => {
+            ui.label(body_muted(&format!("{tag} is installed and checked.")));
+            let r = ui.button("Restart RSFaceTracking").on_hover_text(
+                "Closes RSFaceTracking and starts the new version. Your settings are kept; tracking pauses for a moment.",
+            );
+            if track(ui, "Restart", r).clicked() {
+                out.push(Action::RestartForUpdate);
+            }
+            note(ui, "Or it switches the next time SteamVR starts it.");
+        }
+        Install::Failed(e) => {
+            ui.label(
+                RichText::new(format!("The update didn't finish: {e}"))
+                    .size(SIZE_BODY)
+                    .color(FG_PRIMARY),
+            );
+            note(ui, "Nothing was changed.");
+            update_buttons(ui, s, r, true, out);
+        }
+        Install::Idle => update_buttons(ui, s, r, false, out),
+    }
+}
+
+fn update_buttons(
+    ui: &mut egui::Ui,
+    s: &mut Settings,
+    r: &Release,
+    failed: bool,
+    out: &mut Vec<Action>,
+) {
+    ui.horizontal_wrapped(|ui| {
+        if r.exe_url.is_some() {
+            let label = if failed { "Try again" } else { "Install update" };
+            let b = ui.button(label).on_hover_text("Downloads the new version, checks its SHA-256 and swaps it in. You restart when it suits you.");
+            if track(ui, "Install update", b).clicked() {
+                out.push(Action::InstallUpdate);
+            }
+        }
+        let b = ui.button("Release page");
+        if track(ui, "Release page", b).clicked() {
+            out.push(Action::OpenReleasePage(r.url.clone()));
+        }
+        let b = ui.button("Skip this version");
+        if track(ui, "Skip this version", b).clicked() {
+            s.updates.skipped = r.tag.clone();
+        }
+    });
+    if r.exe_url.is_none() {
+        note(ui, "This release can only be downloaded from its page.");
+    }
+}
+
+/// Release notes (GitHub Markdown) as plain, readable text: headings
+/// bold, bullets kept, emphasis markers dropped, links as their text.
+/// Screenshot lines are for the release page and are skipped.
+fn notes_ui(ui: &mut egui::Ui, md: &str) {
+    for line in md.lines() {
+        let t = line.trim_end();
+        if t.trim_start().starts_with("![") {
+            continue;
+        }
+        if t.is_empty() {
+            ui.add_space(2.0);
+            continue;
+        }
+        if let Some(h) = t.strip_prefix("## ").or_else(|| t.strip_prefix("### ")) {
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(plain(h))
+                    .font(medium(SIZE_BODY))
+                    .color(FG_PRIMARY),
+            );
+        } else if let Some(b) = t
+            .trim_start()
+            .strip_prefix("- ")
+            .or_else(|| t.trim_start().strip_prefix("* "))
+        {
+            ui.label(body_muted(&format!("•  {}", plain(b))));
+        } else if t.starts_with("**") && t.ends_with("**") {
+            ui.label(RichText::new(plain(t)).size(SIZE_BODY).color(FG_PRIMARY));
+        } else {
+            ui.label(body_muted(&plain(t)));
+        }
+    }
+}
+
+/// Markdown line → text: `**` and backticks dropped, `[text](url)` → text.
+fn plain(md: &str) -> String {
+    let mut out = String::new();
+    let mut rest = md;
+    while let Some(i) = rest.find('[') {
+        let after = &rest[i + 1..];
+        match after
+            .find("](")
+            .and_then(|j| after[j..].find(')').map(|k| (j, j + k)))
+        {
+            Some((j, end)) => {
+                out.push_str(&rest[..i]);
+                out.push_str(&after[..j]);
+                rest = &after[end + 1..];
+            }
+            None => {
+                out.push_str(&rest[..=i]);
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out.replace("**", "").replace('`', "")
 }
 
 #[cfg(test)]
@@ -376,85 +846,243 @@ mod tests {
         assert_eq!(summary(&st).0, DANGER);
     }
 
+    #[test]
+    fn every_tab_renders() {
+        let ctx = egui::Context::default();
+        install_style(&ctx);
+        let (mut page, mut s, st) = (Page::default(), Settings::default(), Status::default());
+        let up = update::State::default();
+        for t in Tab::ALL {
+            page.tab = t;
+            let _ = ctx.run(Default::default(), |c| {
+                page.show(
+                    c,
+                    &mut s,
+                    &View {
+                        status: &st,
+                        update: &up,
+                    },
+                );
+            });
+        }
+    }
+
+    #[test]
+    fn release_notes_read_as_text() {
+        assert_eq!(
+            plain("**Eyes** `x` [vrcft#12](https://github.com/x) ok"),
+            "Eyes x vrcft#12 ok"
+        );
+        assert_eq!(plain("a [b c"), "a [b c");
+        assert_eq!(plain("[a](b)[c](d)"), "ac");
+    }
+
+    /// The dashboard tab driven like SteamVR's laser mouse: real egui
+    /// frames, pointer moves and clicks at the controls' drawn spots.
     mod laser {
         use super::*;
 
-        fn frame(
-            ctx: &egui::Context,
-            page: &mut Page,
-            s: &mut Settings,
-            st: &Status,
-            events: Vec<egui::Event>,
+        struct Rig {
+            ctx: egui::Context,
+            page: Page,
+            s: Settings,
+            st: Status,
+            update: update::State,
             t: f64,
-        ) -> bool {
-            let raw = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(1067.0, 600.0),
-                )),
-                time: Some(t),
-                events,
-                ..Default::default()
-            };
-            let mut changed = false;
-            let _ = ctx.run(raw, |c| {
-                changed = page.show(
-                    c,
-                    s,
-                    &View {
-                        status: st,
-                        version: "0.1.0",
-                    },
-                )
-            });
-            changed
+        }
+
+        impl Rig {
+            fn new() -> Rig {
+                let ctx = egui::Context::default();
+                install_style(&ctx);
+                let mut r = Rig {
+                    ctx,
+                    page: Page::default(),
+                    s: Settings::default(),
+                    st: Status::default(),
+                    update: update::State::default(),
+                    t: 0.0,
+                };
+                r.frame(vec![]);
+                r
+            }
+
+            fn frame(&mut self, events: Vec<egui::Event>) -> Vec<Action> {
+                self.t += 0.02;
+                let raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1067.0, 600.0),
+                    )),
+                    time: Some(self.t),
+                    events,
+                    ..Default::default()
+                };
+                let v = View {
+                    status: &self.st,
+                    update: &self.update,
+                };
+                let (page, s) = (&mut self.page, &mut self.s);
+                let mut out = Vec::new();
+                let _ = self.ctx.run(raw, |c| out = page.show(c, s, &v));
+                out
+            }
+
+            /// Point at control `name` and pull the trigger (down, up).
+            fn click(&mut self, name: &str) -> Vec<Action> {
+                self.frame(vec![]);
+                let pos = hit_rect(&self.ctx, name)
+                    .unwrap_or_else(|| panic!("{name} isn't on screen"))
+                    .center();
+                let btn = |pressed| egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                };
+                let mut out = self.frame(vec![egui::Event::PointerMoved(pos)]);
+                out.extend(self.frame(vec![btn(true)]));
+                out.extend(self.frame(vec![btn(false)]));
+                out.extend(self.frame(vec![]));
+                out
+            }
+
+            /// Whether control `name` is drawn now (its last spot dropped
+            /// first, then two fresh frames).
+            fn shown(&mut self, name: &str) -> bool {
+                self.ctx
+                    .data_mut(|d| d.remove::<egui::Rect>(egui::Id::new(("hit", name.to_string()))));
+                self.frame(vec![]);
+                self.frame(vec![]);
+                hit_rect(&self.ctx, name).is_some()
+            }
         }
 
         #[test]
         fn tabs_and_source_toggles_work_by_laser() {
-            let ctx = egui::Context::default();
-            install_style(&ctx);
-            let (mut page, mut s, st) = (Page::default(), Settings::default(), Status::default());
-            let mut t = 0.0;
-            let mut click = |page: &mut Page, s: &mut Settings, name: &str| -> bool {
-                frame(&ctx, page, s, &st, vec![], t);
-                let pos = hit_rect(&ctx, name)
-                    .unwrap_or_else(|| panic!("{name}"))
-                    .center();
-                let mut changed = false;
-                for (ev, dt) in [
-                    (egui::Event::PointerMoved(pos), 0.02),
-                    (
-                        egui::Event::PointerButton {
-                            pos,
-                            button: egui::PointerButton::Primary,
-                            pressed: true,
-                            modifiers: Default::default(),
-                        },
-                        0.02,
-                    ),
-                    (
-                        egui::Event::PointerButton {
-                            pos,
-                            button: egui::PointerButton::Primary,
-                            pressed: false,
-                            modifiers: Default::default(),
-                        },
-                        0.02,
-                    ),
-                ] {
-                    t += dt;
-                    changed |= frame(&ctx, page, s, &st, vec![ev], t);
-                }
-                changed
-            };
-            click(&mut page, &mut s, "Sources");
-            assert_eq!(page.tab, Tab::Sources);
+            let mut r = Rig::new();
+            r.click("Sources");
+            assert_eq!(r.page.tab, Tab::Sources);
+            let before = r.s.clone();
+            r.click("Beyond");
+            assert!(!r.s.sources.beyond);
             assert!(
-                click(&mut page, &mut s, "Beyond"),
-                "a settings change is reported"
+                r.s.bridge_differs(&before),
+                "a source change restarts the bridge"
             );
-            assert!(!s.sources.beyond);
+        }
+
+        /// A GitHub build that found `v9.9.9` with an in-app download.
+        fn found(r: &mut Rig) -> Release {
+            let dl = "https://github.com/affectioned/RSFaceTracking/releases/download/v9.9.9";
+            let rel = Release {
+                tag: "v9.9.9".into(),
+                url: format!("{}/tag/v9.9.9", update::RELEASES_URL),
+                prerelease: true,
+                notes: "## New\n- a thing\n![shot](https://example/x.png)".into(),
+                exe_url: Some(format!("{dl}/x.exe")),
+                sha_url: Some(format!("{dl}/x.exe.sha256")),
+            };
+            r.update = update::State {
+                mode: Mode::Github,
+                status: update::Status::Available(rel.clone()),
+                install: Install::Idle,
+            };
+            r.frame(vec![]);
+            rel
+        }
+
+        #[test]
+        fn about_tab_renders_and_its_buttons_ask_the_app() {
+            let mut r = Rig::new();
+            r.click("About");
+            assert_eq!(r.page.tab, Tab::About);
+            // Help works in every build.
+            assert_eq!(r.click("Report a problem"), vec![Action::ReportProblem]);
+            assert_eq!(r.click("Open logs"), vec![Action::OpenLogs]);
+            if update::NOTES.is_none() {
+                assert_eq!(
+                    r.click("All releases"),
+                    vec![Action::OpenReleasePage(update::RELEASES_URL.into())]
+                );
+            }
+            // A local build has no update buttons.
+            assert!(!r.shown("Check now"));
+
+            let rel = found(&mut r);
+            assert_eq!(r.click("Check now"), vec![Action::CheckUpdates]);
+            assert_eq!(r.click("Install update"), vec![Action::InstallUpdate]);
+            assert_eq!(
+                r.click("Release page"),
+                vec![Action::OpenReleasePage(rel.url.clone())]
+            );
+            assert!(
+                r.s.updates.prereleases,
+                "test builds are on during the beta"
+            );
+            let before = r.s.clone();
+            r.click("Include test builds");
+            assert!(!r.s.updates.prereleases);
+            r.click("Check automatically");
+            assert!(!r.s.updates.check);
+            assert!(
+                !r.s.bridge_differs(&before),
+                "update preferences leave the bridge alone"
+            );
+        }
+
+        #[test]
+        fn a_failed_check_says_so_quietly() {
+            // A private repository answers anonymous requests with 404.
+            let mut r = Rig::new();
+            r.update.mode = Mode::Github;
+            r.update.status = update::Status::Failed("api.github.com answered HTTP 404".into());
+            r.click("About");
+            assert!(r.shown("Check now"));
+            assert!(!r.shown("Update notice"));
+            assert!(!r.shown("Install update"));
+        }
+
+        #[test]
+        fn install_progress_then_restart() {
+            let mut r = Rig::new();
+            r.click("About");
+            found(&mut r);
+            r.update.install = Install::Downloading {
+                done: 3 << 20,
+                total: Some(6 << 20),
+            };
+            assert!(
+                !r.shown("Install update"),
+                "no second install while downloading"
+            );
+            r.update.install = Install::Ready("v9.9.9".into());
+            r.frame(vec![]);
+            assert_eq!(r.click("Restart"), vec![Action::RestartForUpdate]);
+        }
+
+        #[test]
+        fn the_footer_says_an_update_is_waiting_and_skip_hides_it() {
+            let mut r = Rig::new();
+            assert!(!r.shown("Update notice"));
+            found(&mut r);
+            // From any tab, the notice leads to About.
+            r.click("Sources");
+            r.click("Update notice");
+            assert_eq!(r.page.tab, Tab::About);
+            assert!(r.click("Skip this version").is_empty());
+            assert_eq!(r.s.updates.skipped, "v9.9.9");
+            assert!(!r.shown("Update notice"));
+            assert!(!r.shown("Install update"));
+        }
+
+        #[test]
+        fn steam_builds_leave_updates_to_steam() {
+            let mut r = Rig::new();
+            r.update.mode = Mode::Steam;
+            r.click("About");
+            assert!(!r.shown("Check now"));
+            assert!(r.shown("Report a problem"));
         }
     }
 }

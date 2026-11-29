@@ -137,12 +137,18 @@ pub(crate) mod icons {
     svg_icon!(STATUS, "status.svg");
     svg_icon!(SOURCES, "sources.svg");
     svg_icon!(EYE, "eye.svg");
+    svg_icon!(FACE, "face.svg");
+    svg_icon!(SETTINGS, "settings.svg");
     svg_icon!(HEADSET, "headset.svg");
     svg_icon!(AVATAR, "avatar.svg");
     svg_icon!(FRAME, "frame.svg");
     svg_icon!(WIFI, "wifi.svg");
     svg_icon!(CHECK, "check.svg");
     svg_icon!(ALERT, "alert.svg");
+    svg_icon!(ABOUT, "about.svg");
+    svg_icon!(UPDATE, "update.svg");
+    svg_icon!(NOTES, "notes.svg");
+    svg_icon!(HELP, "help.svg");
 }
 
 /// Raster at the VR pixel density so icons stay crisp (egui rasterises

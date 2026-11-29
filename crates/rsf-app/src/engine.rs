@@ -28,6 +28,10 @@ pub struct Status {
     pub tracking: Tracking,
     /// Things the user should fix ("port 6767 is taken: is VRCFaceTracking running?").
     pub problems: Vec<String>,
+    /// Per-source problems and setup hints, shown on the Sources cards.
+    pub notes: Vec<(Source, String)>,
+    /// The live source sends face expressions (not only eyes).
+    pub face: bool,
 }
 
 pub type Shared = Arc<Mutex<Status>>;
@@ -88,6 +92,10 @@ fn run(settings: Settings, status: Shared, stop: Arc<AtomicBool>) {
     });
     let config_dir = rsf_vrchat::config_dir();
     let mut beyond = crate::memmap::Beyond::default();
+    let mut more = crate::more::More::new(&settings.sources);
+    let mut face_at: Option<f64> = None;
+    let mut last_notes = Instant::now() - Duration::from_secs(10);
+    let mut notes = Vec::new();
 
     let mid = format!("rsft-{:08x}", std::process::id());
     let mut link = bfr::Link::new(mid, "RSFaceTracking");
@@ -156,6 +164,18 @@ fn run(settings: Settings, status: Shared, stop: Arc<AtomicBool>) {
                     bridge.eyes_from(Source::Beyond, now);
                 }
             }
+        }
+
+        // ── Every other headset (Quest, PICO, HTC, PS VR2, Pimax, Varjo, ETVR).
+        for (src, touched) in more.poll(&mut bridge.tracking, now) {
+            bridge.eyes_from(src, now);
+            if touched.face {
+                face_at = Some(now);
+            }
+        }
+        if last_notes.elapsed() > Duration::from_millis(500) {
+            last_notes = Instant::now();
+            notes = more.notes();
         }
 
         // ── VRChat: who's the avatar?
@@ -250,6 +270,8 @@ fn run(settings: Settings, status: Shared, stop: Arc<AtomicBool>) {
             st.afk = bridge.afk;
             st.tracking = bridge.tracking.clone();
             st.problems = problems.clone();
+            st.notes = notes.clone();
+            st.face = live.is_some() && face_at.is_some_and(|t| now - t < 3.0);
         }
 
         // 100 Hz.
@@ -268,11 +290,11 @@ fn run(settings: Settings, status: Shared, stop: Arc<AtomicBool>) {
 }
 
 fn apply_babble(bridge: &mut Bridge, source: Source, msgs: &[rsf_osc::Message], now: f64) {
-    let mut any = false;
+    let mut touched = rsf_core::tracking::Touched::default();
     for m in msgs {
-        any |= rsf_core::babble::apply(&mut bridge.tracking, m).eyes;
+        touched |= rsf_core::babble::apply(&mut bridge.tracking, m);
     }
-    if any {
+    if touched.any() {
         bridge.eyes_from(source, now);
     }
 }

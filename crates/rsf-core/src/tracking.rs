@@ -12,13 +12,193 @@
 /// (102 bytes - 14 eye bytes).
 pub const SHAPES: usize = 88;
 
-/// Unified Expressions indices (enum order) of the eye shapes.
+/// Unified Expressions indices, in VRCFaceTracking's enum order
+/// (`Params/Expressions/UnifiedExpressions.cs`). The order is the wire
+/// format: it is the shape order in VRChat's native blob and in
+/// `SHAPE_NAMES`, so never reorder.
 pub mod shape {
     pub const EYE_SQUINT_RIGHT: usize = 0;
     pub const EYE_SQUINT_LEFT: usize = 1;
     pub const EYE_WIDE_RIGHT: usize = 2;
     pub const EYE_WIDE_LEFT: usize = 3;
+    pub const BROW_PINCH_RIGHT: usize = 4;
+    pub const BROW_PINCH_LEFT: usize = 5;
+    pub const BROW_LOWERER_RIGHT: usize = 6;
+    pub const BROW_LOWERER_LEFT: usize = 7;
+    pub const BROW_INNER_UP_RIGHT: usize = 8;
+    pub const BROW_INNER_UP_LEFT: usize = 9;
+    pub const BROW_OUTER_UP_RIGHT: usize = 10;
+    pub const BROW_OUTER_UP_LEFT: usize = 11;
+    pub const NASAL_DILATION_RIGHT: usize = 12;
+    pub const NASAL_DILATION_LEFT: usize = 13;
+    pub const NASAL_CONSTRICT_RIGHT: usize = 14;
+    pub const NASAL_CONSTRICT_LEFT: usize = 15;
+    pub const CHEEK_SQUINT_RIGHT: usize = 16;
+    pub const CHEEK_SQUINT_LEFT: usize = 17;
+    pub const CHEEK_PUFF_RIGHT: usize = 18;
+    pub const CHEEK_PUFF_LEFT: usize = 19;
+    pub const CHEEK_SUCK_RIGHT: usize = 20;
+    pub const CHEEK_SUCK_LEFT: usize = 21;
+    pub const JAW_OPEN: usize = 22;
+    pub const JAW_RIGHT: usize = 23;
+    pub const JAW_LEFT: usize = 24;
+    pub const JAW_FORWARD: usize = 25;
+    pub const JAW_BACKWARD: usize = 26;
+    pub const JAW_CLENCH: usize = 27;
+    pub const JAW_MANDIBLE_RAISE: usize = 28;
+    pub const MOUTH_CLOSED: usize = 29;
+    pub const LIP_SUCK_UPPER_RIGHT: usize = 30;
+    pub const LIP_SUCK_UPPER_LEFT: usize = 31;
+    pub const LIP_SUCK_LOWER_RIGHT: usize = 32;
+    pub const LIP_SUCK_LOWER_LEFT: usize = 33;
+    pub const LIP_SUCK_CORNER_RIGHT: usize = 34;
+    pub const LIP_SUCK_CORNER_LEFT: usize = 35;
+    pub const LIP_FUNNEL_UPPER_RIGHT: usize = 36;
+    pub const LIP_FUNNEL_UPPER_LEFT: usize = 37;
+    pub const LIP_FUNNEL_LOWER_RIGHT: usize = 38;
+    pub const LIP_FUNNEL_LOWER_LEFT: usize = 39;
+    pub const LIP_PUCKER_UPPER_RIGHT: usize = 40;
+    pub const LIP_PUCKER_UPPER_LEFT: usize = 41;
+    pub const LIP_PUCKER_LOWER_RIGHT: usize = 42;
+    pub const LIP_PUCKER_LOWER_LEFT: usize = 43;
+    pub const MOUTH_UPPER_UP_RIGHT: usize = 44;
+    pub const MOUTH_UPPER_UP_LEFT: usize = 45;
+    pub const MOUTH_UPPER_DEEPEN_RIGHT: usize = 46;
+    pub const MOUTH_UPPER_DEEPEN_LEFT: usize = 47;
+    pub const NOSE_SNEER_RIGHT: usize = 48;
+    pub const NOSE_SNEER_LEFT: usize = 49;
+    pub const MOUTH_LOWER_DOWN_RIGHT: usize = 50;
+    pub const MOUTH_LOWER_DOWN_LEFT: usize = 51;
+    pub const MOUTH_UPPER_RIGHT: usize = 52;
+    pub const MOUTH_UPPER_LEFT: usize = 53;
+    pub const MOUTH_LOWER_RIGHT: usize = 54;
+    pub const MOUTH_LOWER_LEFT: usize = 55;
+    pub const MOUTH_CORNER_PULL_RIGHT: usize = 56;
+    pub const MOUTH_CORNER_PULL_LEFT: usize = 57;
+    pub const MOUTH_CORNER_SLANT_RIGHT: usize = 58;
+    pub const MOUTH_CORNER_SLANT_LEFT: usize = 59;
+    pub const MOUTH_FROWN_RIGHT: usize = 60;
+    pub const MOUTH_FROWN_LEFT: usize = 61;
+    pub const MOUTH_STRETCH_RIGHT: usize = 62;
+    pub const MOUTH_STRETCH_LEFT: usize = 63;
+    pub const MOUTH_DIMPLE_RIGHT: usize = 64;
+    pub const MOUTH_DIMPLE_LEFT: usize = 65;
+    pub const MOUTH_RAISER_UPPER: usize = 66;
+    pub const MOUTH_RAISER_LOWER: usize = 67;
+    pub const MOUTH_PRESS_RIGHT: usize = 68;
+    pub const MOUTH_PRESS_LEFT: usize = 69;
+    pub const MOUTH_TIGHTENER_RIGHT: usize = 70;
+    pub const MOUTH_TIGHTENER_LEFT: usize = 71;
+    pub const TONGUE_OUT: usize = 72;
+    pub const TONGUE_UP: usize = 73;
+    pub const TONGUE_DOWN: usize = 74;
+    pub const TONGUE_RIGHT: usize = 75;
+    pub const TONGUE_LEFT: usize = 76;
+    pub const TONGUE_ROLL: usize = 77;
+    pub const TONGUE_BEND_DOWN: usize = 78;
+    pub const TONGUE_CURL_UP: usize = 79;
+    pub const TONGUE_SQUISH: usize = 80;
+    pub const TONGUE_FLAT: usize = 81;
+    pub const TONGUE_TWIST_RIGHT: usize = 82;
+    pub const TONGUE_TWIST_LEFT: usize = 83;
+    pub const SOFT_PALATE_CLOSE: usize = 84;
+    pub const THROAT_SWALLOW: usize = 85;
+    pub const NECK_FLEX_RIGHT: usize = 86;
+    pub const NECK_FLEX_LEFT: usize = 87;
 }
+
+/// VRCFaceTracking's name for each shape, in enum order. The per-shape
+/// avatar parameters are `v2/<name>`.
+pub const SHAPE_NAMES: [&str; SHAPES] = [
+    "EyeSquintRight",
+    "EyeSquintLeft",
+    "EyeWideRight",
+    "EyeWideLeft",
+    "BrowPinchRight",
+    "BrowPinchLeft",
+    "BrowLowererRight",
+    "BrowLowererLeft",
+    "BrowInnerUpRight",
+    "BrowInnerUpLeft",
+    "BrowOuterUpRight",
+    "BrowOuterUpLeft",
+    "NasalDilationRight",
+    "NasalDilationLeft",
+    "NasalConstrictRight",
+    "NasalConstrictLeft",
+    "CheekSquintRight",
+    "CheekSquintLeft",
+    "CheekPuffRight",
+    "CheekPuffLeft",
+    "CheekSuckRight",
+    "CheekSuckLeft",
+    "JawOpen",
+    "JawRight",
+    "JawLeft",
+    "JawForward",
+    "JawBackward",
+    "JawClench",
+    "JawMandibleRaise",
+    "MouthClosed",
+    "LipSuckUpperRight",
+    "LipSuckUpperLeft",
+    "LipSuckLowerRight",
+    "LipSuckLowerLeft",
+    "LipSuckCornerRight",
+    "LipSuckCornerLeft",
+    "LipFunnelUpperRight",
+    "LipFunnelUpperLeft",
+    "LipFunnelLowerRight",
+    "LipFunnelLowerLeft",
+    "LipPuckerUpperRight",
+    "LipPuckerUpperLeft",
+    "LipPuckerLowerRight",
+    "LipPuckerLowerLeft",
+    "MouthUpperUpRight",
+    "MouthUpperUpLeft",
+    "MouthUpperDeepenRight",
+    "MouthUpperDeepenLeft",
+    "NoseSneerRight",
+    "NoseSneerLeft",
+    "MouthLowerDownRight",
+    "MouthLowerDownLeft",
+    "MouthUpperRight",
+    "MouthUpperLeft",
+    "MouthLowerRight",
+    "MouthLowerLeft",
+    "MouthCornerPullRight",
+    "MouthCornerPullLeft",
+    "MouthCornerSlantRight",
+    "MouthCornerSlantLeft",
+    "MouthFrownRight",
+    "MouthFrownLeft",
+    "MouthStretchRight",
+    "MouthStretchLeft",
+    "MouthDimpleRight",
+    "MouthDimpleLeft",
+    "MouthRaiserUpper",
+    "MouthRaiserLower",
+    "MouthPressRight",
+    "MouthPressLeft",
+    "MouthTightenerRight",
+    "MouthTightenerLeft",
+    "TongueOut",
+    "TongueUp",
+    "TongueDown",
+    "TongueRight",
+    "TongueLeft",
+    "TongueRoll",
+    "TongueBendDown",
+    "TongueCurlUp",
+    "TongueSquish",
+    "TongueFlat",
+    "TongueTwistRight",
+    "TongueTwistLeft",
+    "SoftPalateClose",
+    "ThroatSwallow",
+    "NeckFlexRight",
+    "NeckFlexLeft",
+];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Eye {
@@ -196,6 +376,42 @@ mod tests {
     }
 
     #[test]
+    fn shape_table_is_vrcfts_enum() {
+        assert_eq!(SHAPE_NAMES.len(), 88);
+        let mut seen = std::collections::HashSet::new();
+        assert!(SHAPE_NAMES.iter().all(|n| seen.insert(*n)), "unique");
+        // Spot checks against UnifiedExpressions.cs (enum value = index).
+        for (i, name) in [
+            (shape::EYE_SQUINT_RIGHT, "EyeSquintRight"),
+            (shape::EYE_WIDE_LEFT, "EyeWideLeft"),
+            (shape::BROW_PINCH_RIGHT, "BrowPinchRight"),
+            (shape::CHEEK_PUFF_LEFT, "CheekPuffLeft"),
+            (shape::JAW_OPEN, "JawOpen"),
+            (shape::MOUTH_CLOSED, "MouthClosed"),
+            (shape::MOUTH_CORNER_PULL_LEFT, "MouthCornerPullLeft"),
+            (shape::TONGUE_OUT, "TongueOut"),
+            (shape::NECK_FLEX_LEFT, "NeckFlexLeft"),
+        ] {
+            assert_eq!(SHAPE_NAMES[i], name);
+        }
+        assert_eq!(shape::JAW_OPEN, 22);
+        assert_eq!(shape::TONGUE_OUT, 72);
+        assert_eq!(shape::NECK_FLEX_LEFT, SHAPES - 1);
+    }
+
+    #[test]
+    fn face_shapes_fill_the_rest_of_the_blob() {
+        let mut t = Tracking::default();
+        t.shapes[shape::JAW_OPEN] = 1.0;
+        t.shapes[shape::NECK_FLEX_LEFT] = 0.5;
+        t.shapes[shape::TONGUE_OUT] = 2.0; // clamped
+        let b = t.native_blob();
+        assert_eq!(b[14 + 22], 255);
+        assert_eq!(b[101], 127, "last shape is the last byte");
+        assert_eq!(b[14 + 72], 255);
+    }
+
+    #[test]
     fn pupil_range_normalises_over_what_it_has_seen() {
         let mut p = PupilRange::default();
         let mut t = Tracking::default();
@@ -213,5 +429,28 @@ mod tests {
         t.left.pupil_mm = 3.0;
         t.right.pupil_mm = 3.0;
         assert!(p.update(&t).abs() < 1e-6);
+    }
+}
+
+/// What one reading from a source changed, so the app knows which data
+/// is live (and a lost source can be put back to neutral).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Touched {
+    /// Gaze, openness, pupils or the eye shapes.
+    pub eyes: bool,
+    /// Any face (non-eye) expression shape.
+    pub face: bool,
+}
+
+impl Touched {
+    pub fn any(self) -> bool {
+        self.eyes || self.face
+    }
+}
+
+impl std::ops::BitOrAssign for Touched {
+    fn bitor_assign(&mut self, o: Touched) {
+        self.eyes |= o.eyes;
+        self.face |= o.face;
     }
 }
