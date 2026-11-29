@@ -1,8 +1,12 @@
 //! Updates (GitHub builds): asks GitHub Releases whether a newer
-//! RSFaceTracking exists and, only when the user clicks Install, downloads
-//! the new exe, checks its SHA-256 against the release's checksum file and
-//! swaps it in. Nothing installs by itself. Steam builds don't use this
-//! (Steam updates them); local builds never check.
+//! RSFaceTracking exists and, with "Install updates automatically" on (the
+//! default), downloads the new exe, checks its SHA-256 against the
+//! release's checksum file and swaps it in, all in the background. The new
+//! version starts the next time SteamVR starts RSFaceTracking (or on
+//! "Restart now"): it never restarts by itself, which would drop tracking
+//! mid-session. With automatic installs off it only offers the update.
+//! Steam builds don't use this (Steam updates them); local builds never
+//! check.
 //!
 //! Taken from RSPlayspace's updater, itself RSOverlay's (same author,
 //! MIT OR Apache-2.0), so the RS apps update the same way.
@@ -60,6 +64,12 @@ pub fn is_dev_build() -> bool {
     option_env!("RSF_VERSION").is_none()
 }
 
+/// This build is a pre-release (a test build, or a local "-dev" one):
+/// test builds are offered to it by default.
+pub fn is_prerelease_build() -> bool {
+    CURRENT.contains('-')
+}
+
 /// "RSFaceTracking 0.1.0-beta.2 (d8843e6)": what to quote in a bug report.
 pub fn version_line() -> String {
     match COMMIT {
@@ -76,7 +86,8 @@ pub enum Mode {
     Dev,
     /// Steam build: Steam updates it.
     Steam,
-    /// GitHub release build: checks GitHub, installs when asked.
+    /// GitHub release build: checks GitHub, installs in the background
+    /// (or when asked, with automatic installs off).
     Github,
 }
 
@@ -251,18 +262,11 @@ pub fn check(prereleases: bool) -> anyhow::Result<Option<Release>> {
 pub type Transport<'a> =
     dyn FnMut(&str, usize, &mut dyn FnMut(u64, Option<u64>)) -> anyhow::Result<Vec<u8>> + 'a;
 
-/// Download `r`'s exe, reporting (bytes so far, total if known), and
-/// check it against the release's SHA-256 file. Returns the verified
-/// bytes; nothing is written to disk.
-pub fn download(
-    r: &Release,
-    progress: &mut dyn FnMut(u64, Option<u64>),
-) -> anyhow::Result<Vec<u8>> {
-    download_via(r, &mut |url, max, p| get_url(url, max, p), progress)
-}
-
-/// [`download`] over any transport: URLs are checked against this repo's
-/// release downloads *before* the transport is asked for them.
+/// Download `r`'s exe over `get` (HTTPS to GitHub in the app, a fake in
+/// tests), reporting (bytes so far, total if known), and check it against
+/// the release's SHA-256 file. URLs are checked against this repo's
+/// release downloads *before* the transport is asked for them. Returns
+/// the verified bytes; nothing is written to disk.
 pub fn download_via(
     r: &Release,
     get: &mut Transport<'_>,
@@ -655,6 +659,37 @@ impl State {
     }
 }
 
+/// [`Backend::check`]: newest release above this build (with
+/// pre-releases or not).
+pub type CheckFn = dyn FnMut(bool) -> anyhow::Result<Option<Release>> + Send;
+
+/// [`Backend::get`]: a [`Transport`] the worker thread can own.
+pub type GetFn =
+    dyn FnMut(&str, usize, &mut dyn FnMut(u64, Option<u64>)) -> anyhow::Result<Vec<u8>> + Send;
+
+/// [`Backend::install`]: swap the verified exe in.
+pub type SwapFn = dyn FnMut(&[u8]) -> anyhow::Result<()> + Send;
+
+/// What the worker does over the network and on disk: GitHub and the
+/// running exe in the app, fakes in tests.
+pub struct Backend {
+    pub check: Box<CheckFn>,
+    /// Download transport; URLs are checked before it's asked.
+    pub get: Box<GetFn>,
+    pub install: Box<SwapFn>,
+}
+
+impl Backend {
+    /// GitHub over HTTPS, and this process's own exe.
+    pub fn real() -> Backend {
+        Backend {
+            check: Box::new(check),
+            get: Box::new(|url, max, progress| get_url(url, max, progress)),
+            install: Box::new(install),
+        }
+    }
+}
+
 #[derive(Default)]
 struct Shared {
     status: Mutex<Status>,
@@ -675,22 +710,34 @@ fn get<T: Clone + Default>(slot: &Mutex<T>) -> T {
 }
 
 /// Checks at start, every [`RECHECK`], on "Check now" and when "Include
-/// test builds" changes; installs when asked. The network work happens on
-/// its own thread: [`Updater::tick`] only reads what it found.
+/// test builds" changes; installs what it found by itself (once per check,
+/// so a failed install is retried at the next one), or when asked with
+/// automatic installs off. The network work happens on its own thread:
+/// [`Updater::tick`] only reads what it found.
 pub struct Updater {
     pub state: State,
     shared: Option<Arc<Shared>>,
     last_request: Option<Instant>,
     checked_with: Option<bool>,
     check_now: bool,
+    /// Checks asked for so far.
+    checks: u64,
+    /// The check whose find was last installed automatically.
+    auto_tried: Option<u64>,
 }
 
 impl Updater {
     /// A worker thread only for GitHub builds.
     pub fn new(mode: Mode) -> Updater {
+        Self::with_backend(mode, Backend::real())
+    }
+
+    /// [`Updater::new`] over any backend (tests pass a fake release
+    /// server and a throwaway exe).
+    pub fn with_backend(mode: Mode, backend: Backend) -> Updater {
         let shared = (mode == Mode::Github).then(|| {
             let shared = Arc::new(Shared::default());
-            spawn_worker(&shared);
+            spawn_worker(&shared, backend);
             shared
         });
         Updater {
@@ -702,6 +749,8 @@ impl Updater {
             last_request: None,
             checked_with: None,
             check_now: false,
+            checks: 0,
+            auto_tried: None,
         }
     }
 
@@ -709,7 +758,8 @@ impl Updater {
         self.check_now = true;
     }
 
-    /// Download and swap in the offered release (never automatic).
+    /// Download and swap in the offered release ("Install update", and
+    /// automatic installs).
     pub fn install(&mut self, prefs: &UpdatesCfg) {
         let (Some(s), Some(r)) = (&self.shared, self.state.offered(prefs)) else {
             return;
@@ -746,6 +796,7 @@ impl Updater {
         if std::mem::take(&mut self.check_now) || due {
             self.last_request = Some(Instant::now());
             self.checked_with = Some(pre);
+            self.checks += 1;
             set(&s.request, Some(pre));
             // Shown straight away, not when the worker wakes up.
             set(&s.status, Status::Checking);
@@ -753,11 +804,35 @@ impl Updater {
         let before = (self.state.status.clone(), self.state.install.clone());
         self.state.status = get(&s.status);
         self.state.install = get(&s.install);
+        if prefs.auto_install {
+            self.auto_install(prefs);
+        }
         before != (self.state.status.clone(), self.state.install.clone())
+    }
+
+    /// Install what the last check found, without a click: once per
+    /// check (a failure waits for the next one), never over an install
+    /// already done or under way, never a skipped version. Restarting is
+    /// left to the user or the next SteamVR start.
+    fn auto_install(&mut self, prefs: &UpdatesCfg) {
+        if self.auto_tried == Some(self.checks)
+            || !matches!(self.state.install, Install::Idle | Install::Failed(_))
+        {
+            return;
+        }
+        let Some(r) = self.state.offered(prefs) else {
+            return;
+        };
+        if r.exe_url.is_none() {
+            return;
+        }
+        tracing::info!("installing {} in the background", r.tag);
+        self.auto_tried = Some(self.checks);
+        self.install(prefs);
     }
 }
 
-fn spawn_worker(shared: &Arc<Shared>) {
+fn spawn_worker(shared: &Arc<Shared>, mut b: Backend) {
     let weak = Arc::downgrade(shared);
     let _ = std::thread::Builder::new()
         .name("rsf-updates".into())
@@ -766,7 +841,7 @@ fn spawn_worker(shared: &Arc<Shared>) {
             while let Some(s) = weak.upgrade() {
                 let req = s.request.lock().ok().and_then(|mut r| r.take());
                 if let Some(pre) = req {
-                    let result = match check(pre) {
+                    let result = match (b.check)(pre) {
                         Ok(Some(r)) => {
                             tracing::info!("update available: {}", r.tag);
                             Status::Available(r)
@@ -781,16 +856,18 @@ fn spawn_worker(shared: &Arc<Shared>) {
                 }
                 let install = s.install_request.lock().ok().and_then(|mut r| r.take());
                 if let Some(r) = install {
-                    run_install(&s.install, &r, download, install_self);
+                    let (get, swap) = (&mut b.get, &mut b.install);
+                    run_install(
+                        &s.install,
+                        &r,
+                        |r, progress| download_via(r, &mut **get, progress),
+                        |bytes| swap(bytes),
+                    );
                 }
                 drop(s);
                 std::thread::sleep(Duration::from_millis(300));
             }
         });
-}
-
-fn install_self(bytes: &[u8]) -> anyhow::Result<()> {
-    install(bytes)
 }
 
 /// The install steps, with the download / swap passed in (tests fake
@@ -1264,6 +1341,171 @@ mod sandbox {
         assert!(e.to_string().contains("can't replace"), "{e}");
         assert_eq!(std::fs::read(&exe).unwrap(), b"MZ old version");
         assert!(!exe.with_extension("new.exe").exists(), "temp file removed");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A fake GitHub for the whole worker: the check finds `release()`,
+    /// downloads come from [`server`]'s files (one byte changed while
+    /// `corrupt` is set), the swap goes to `exe`. `asked` records every
+    /// download URL.
+    fn fake_github(
+        exe: PathBuf,
+        corrupt: Arc<std::sync::atomic::AtomicBool>,
+        asked: Arc<Mutex<Vec<String>>>,
+    ) -> Backend {
+        let (good, sha) = new_exe();
+        Backend {
+            check: Box::new(|_| Ok(Some(release()))),
+            get: Box::new(move |url, max, progress| {
+                asked.lock().unwrap().push(url.to_string());
+                let mut body = good.clone();
+                if corrupt.load(std::sync::atomic::Ordering::Relaxed) {
+                    body[1000] ^= 1;
+                }
+                let mut seen = Vec::new();
+                let mut get = server(&body, &sha, &mut seen);
+                get(url, max, progress)
+            }),
+            install: Box::new(move |bytes| install_at(&exe, bytes)),
+        }
+    }
+
+    /// Tick like the VR loop until `done` (10 s at most).
+    fn tick_until(u: &mut Updater, prefs: &UpdatesCfg, done: impl Fn(&State) -> bool) -> bool {
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_secs(10) {
+            u.tick(prefs);
+            if done(&u.state) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        false
+    }
+
+    /// Tick for a while (the worker wakes every 300 ms).
+    fn tick_for(u: &mut Updater, prefs: &UpdatesCfg, d: Duration) {
+        let t = Instant::now();
+        while t.elapsed() < d {
+            u.tick(prefs);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn auto_prefs(auto_install: bool) -> UpdatesCfg {
+        UpdatesCfg {
+            auto_install,
+            ..UpdatesCfg::for_channel(true)
+        }
+    }
+
+    #[test]
+    fn a_found_update_installs_itself_with_no_click() {
+        let (dir, exe) = temp_install("auto");
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let mut u = Updater::with_backend(
+            Mode::Github,
+            fake_github(exe.clone(), Default::default(), asked.clone()),
+        );
+        let prefs = auto_prefs(true);
+        assert!(
+            tick_until(&mut u, &prefs, |s| s.install
+                == Install::Ready("v9.9.9".into())),
+            "not installed: {:?}",
+            u.state
+        );
+        assert_eq!(
+            std::fs::read(&exe).unwrap(),
+            new_exe().0,
+            "new exe in place"
+        );
+        assert!(
+            exe.with_extension("old.exe").exists(),
+            "old one kept until restart"
+        );
+        assert_eq!(asked.lock().unwrap().len(), 2, "checksum + exe, once");
+        // Installed stays installed: no second download, no restart.
+        u.check_now();
+        tick_for(&mut u, &prefs, Duration::from_millis(900));
+        assert_eq!(u.state.install, Install::Ready("v9.9.9".into()));
+        assert_eq!(asked.lock().unwrap().len(), 2);
+        drop(u);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn with_automatic_installs_off_it_is_only_offered() {
+        let (dir, exe) = temp_install("offer");
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let mut u = Updater::with_backend(
+            Mode::Github,
+            fake_github(exe.clone(), Default::default(), asked.clone()),
+        );
+        let prefs = auto_prefs(false);
+        assert!(tick_until(&mut u, &prefs, |s| s.offered(&prefs).is_some()));
+        tick_for(&mut u, &prefs, Duration::from_millis(900));
+        assert_eq!(u.state.install, Install::Idle);
+        assert!(asked.lock().unwrap().is_empty(), "nothing downloaded");
+        assert_eq!(std::fs::read(&exe).unwrap(), b"MZ old version");
+        // The click still works.
+        u.install(&prefs);
+        assert!(tick_until(&mut u, &prefs, |s| matches!(
+            s.install,
+            Install::Ready(_)
+        )));
+        assert_eq!(std::fs::read(&exe).unwrap(), new_exe().0);
+        // A skipped version isn't installed automatically either.
+        let (dir2, exe2) = temp_install("skip");
+        let mut skip = auto_prefs(true);
+        skip.skipped = "v9.9.9".into();
+        let asked2 = Arc::new(Mutex::new(Vec::new()));
+        let mut u2 = Updater::with_backend(
+            Mode::Github,
+            fake_github(exe2.clone(), Default::default(), asked2.clone()),
+        );
+        assert!(tick_until(&mut u2, &skip, |s| matches!(
+            s.status,
+            Status::Available(_)
+        )));
+        tick_for(&mut u2, &skip, Duration::from_millis(900));
+        assert_eq!(u2.state.install, Install::Idle);
+        assert!(asked2.lock().unwrap().is_empty());
+        drop((u, u2));
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(dir2);
+    }
+
+    #[test]
+    fn a_failed_verify_is_not_installed_and_retried_at_the_next_check() {
+        let (dir, exe) = temp_install("retry");
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let corrupt = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let mut u = Updater::with_backend(
+            Mode::Github,
+            fake_github(exe.clone(), corrupt.clone(), asked.clone()),
+        );
+        let prefs = auto_prefs(true);
+        assert!(tick_until(&mut u, &prefs, |s| matches!(
+            &s.install,
+            Install::Failed(e) if e.contains("checksum")
+        )));
+        assert_eq!(
+            std::fs::read(&exe).unwrap(),
+            b"MZ old version",
+            "not installed"
+        );
+        // No retry storm: it waits for the next check.
+        let tries = asked.lock().unwrap().len();
+        tick_for(&mut u, &prefs, Duration::from_millis(900));
+        assert_eq!(asked.lock().unwrap().len(), tries);
+        assert!(matches!(u.state.install, Install::Failed(_)));
+        // The next check (here "Check now"; else 6 hours on) tries again.
+        corrupt.store(false, std::sync::atomic::Ordering::Relaxed);
+        u.check_now();
+        assert!(tick_until(&mut u, &prefs, |s| s.install
+            == Install::Ready("v9.9.9".into())));
+        assert_eq!(std::fs::read(&exe).unwrap(), new_exe().0);
+        drop(u);
         let _ = std::fs::remove_dir_all(dir);
     }
 

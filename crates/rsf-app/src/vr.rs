@@ -58,15 +58,17 @@ fn register(vr: &OpenVr, dir: &Path) {
     }
 }
 
-/// Run until SteamVR quits, or the user restarts on an installed update
-/// (the new copy is already started then). `restart` is called with new
-/// settings when the user changes what the bridge uses (it restarts on
-/// them).
+/// Run until SteamVR quits, or the user presses Restart now on an
+/// installed update (the new copy is already started then; an update
+/// installed in the background never restarts by itself). `restart` is
+/// called with new settings when the user changes what the bridge uses
+/// (it restarts on them). `updated`: this is a new version's first start.
 pub fn run(
     settings_path: &Path,
     mut s: Settings,
     status: &Shared,
     updater: &mut Updater,
+    updated: Option<&str>,
     mut restart: impl FnMut(&Settings),
 ) -> Result<()> {
     let vr = OpenVr::init().context("starting OpenVR")?;
@@ -133,7 +135,8 @@ pub fn run(
                 K::Enter => {}
             }
         }
-        // A few mutex reads: what the update thread found, if anything.
+        // A few mutex reads: what the update thread found, if anything
+        // (and, with automatic installs, the request to install it).
         if updater_at.elapsed() >= Duration::from_millis(250) {
             updater_at = Instant::now();
             updater.tick(&s.updates);
@@ -157,6 +160,7 @@ pub fn run(
                     &View {
                         status: &st,
                         update: &updater.state,
+                        updated,
                     },
                 )
             });

@@ -68,20 +68,25 @@ SteamVR it keeps bridging in the background.
 
 - No telemetry. Tracking stays on your own PC and, for the Steam Frame,
   your local network (the link to your headset). The only thing that
-  goes online is the update check, and exactly this:
+  goes online is updating, and exactly this:
   - one anonymous HTTPS GET to
     `api.github.com/repos/affectioned/RSFaceTracking/releases` at start
     and every 6 hours, to see which version is newest. It carries a
     generic `RSFaceTracking` User-Agent and nothing about you, your PC,
     your headset or your face
-  - a download from this repository's GitHub releases, only when you
-    press **Install update** (the exe and its `.sha256`; the exe is
-    checked against it before it replaces the old one)
+  - when there's a newer version, its exe and `.sha256` downloaded from
+    this repository's GitHub releases (nowhere else), in the
+    background. The exe is checked against the SHA-256 before it
+    replaces the old one, and it's used from the next time SteamVR
+    starts RSFaceTracking (or when you press **Restart now**); tracking
+    is never restarted under you
   - **Report a problem** and **Release page** open your browser; nothing
     is sent until you submit the issue yourself
 
-  Turn the check off in About › *Check at start and every 6 hours*.
-  Local builds and the Steam build never check.
+  To install updates only when you press **Install update**, turn off
+  About › *Install updates automatically*; to stop checking altogether,
+  turn off *Check at start and every 6 hours*. Local builds and the
+  Steam build never check (Steam updates its own build).
 - Trackers are read from your own PC only: local ports (127.0.0.1 where
   the sender allows it), and shared memory (Bigscreen, Virtual Desktop,
   EyeTrackVR) opened read-only and never created by us

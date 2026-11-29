@@ -47,7 +47,7 @@ pub enum Action {
     CheckUpdates,
     /// Download, verify and swap in the offered version.
     InstallUpdate,
-    /// Start the installed version and quit this one.
+    /// Start the installed version and quit this one ("Restart now").
     RestartForUpdate,
     /// A release page (or the list of them) in the browser.
     OpenReleasePage(String),
@@ -62,17 +62,26 @@ pub struct Page {
     pub tab: Tab,
     /// Screenshots only: start the page scrolled down this far (points).
     pub scroll: Option<f32>,
+    /// The header's "Updated to" note was followed to About (it's said
+    /// there from then on).
+    updated_seen: bool,
 }
 
 pub struct View<'a> {
     pub status: &'a Status,
     /// Updates: this build's kind, what the last check found, the install.
     pub update: &'a update::State,
+    /// The first start of a new version: its version, said once (the
+    /// next start doesn't).
+    pub updated: Option<&'a str>,
 }
 
 impl Page {
     pub fn on(tab: Tab) -> Page {
-        Page { tab, scroll: None }
+        Page {
+            tab,
+            ..Default::default()
+        }
     }
 
     /// Draw; returns what the user asked for. Settings are edited in
@@ -113,6 +122,12 @@ impl Page {
                     // A newer version: say so on every tab; a click goes to About.
                     if let Some(text) = update_notice(v.update, &s.updates) {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if matches!(v.update.install, Install::Ready(_)) {
+                                let r = ui.button("Restart now").on_hover_text(RESTART_HINT);
+                                if track(ui, "Footer restart now", r).clicked() {
+                                    out.push(Action::RestartForUpdate);
+                                }
+                            }
                             let b = egui::Button::new(
                                 RichText::new(text).color(ACCENT).size(SIZE_BODY),
                             )
@@ -147,7 +162,15 @@ impl Page {
                 bottom: 4.0,
             }))
             .show_separator_line(false)
-            .show(ctx, |ui| header(ui, v.status));
+            .show(ctx, |ui| {
+                let updated = v.updated.filter(|_| !self.updated_seen);
+                if header(ui, v.status, updated) {
+                    self.tab = Tab::About;
+                }
+            });
+        if self.tab == Tab::About {
+            self.updated_seen = true;
+        }
         egui::CentralPanel::default()
             .frame(root.inner_margin(egui::Margin {
                 left: 20.0,
@@ -250,9 +273,12 @@ impl Page {
     }
 }
 
-/// Header: is face tracking reaching VRChat right now?
-fn header(ui: &mut egui::Ui, st: &Status) {
+/// Header: is face tracking reaching VRChat right now? On a new
+/// version's first start, also "Updated to ..." on the right. True when
+/// that note was clicked (it leads to About).
+fn header(ui: &mut egui::Ui, st: &Status, updated: Option<&str>) -> bool {
     let (dot, text) = summary(st);
+    let mut clicked = false;
     ui.horizontal(|ui| {
         ui.set_height(36.0);
         let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
@@ -262,7 +288,20 @@ fn header(ui: &mut egui::Ui, st: &Status) {
                 .font(medium(SIZE_BODY + 1.0))
                 .color(FG_PRIMARY),
         );
+        if let Some(v) = updated {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let b = egui::Button::new(
+                    RichText::new(format!("Updated to {} · what's new", tagged(v)))
+                        .color(ACCENT)
+                        .size(SIZE_BODY),
+                )
+                .frame(false);
+                let r = ui.add(b).on_hover_cursor(egui::CursorIcon::PointingHand);
+                clicked = track(ui, "Updated note", r).clicked();
+            });
+        }
     });
+    clicked
 }
 
 pub fn summary(st: &Status) -> (Color32, String) {
@@ -575,11 +614,28 @@ fn sources_page(ui: &mut egui::Ui, s: &mut Settings, st: &Status) {
 
 // ── About: version, updates, release notes, help ──────────────────────
 
+/// A version as its tag reads: "0.1.0-beta.3" → "v0.1.0-beta.3".
+fn tagged(v: &str) -> String {
+    if v.starts_with('v') {
+        v.to_string()
+    } else {
+        format!("v{v}")
+    }
+}
+
+/// "Restart now"'s hover text.
+const RESTART_HINT: &str = "Closes RSFaceTracking and starts the new version. Your settings are kept; eye and face tracking pause for a moment.";
+
+/// "vX is installed: ...": the footer and About once an update is in.
+fn installed_line(tag: &str) -> String {
+    format!("{tag} is installed: it starts next time SteamVR starts RSFaceTracking")
+}
+
 /// The footer's line when a newer version is waiting.
 fn update_notice(u: &update::State, prefs: &crate::settings::UpdatesCfg) -> Option<String> {
     let r = u.offered(prefs)?;
     Some(match &u.install {
-        Install::Ready(tag) => format!("{tag} installed: restart RSFaceTracking to finish"),
+        Install::Ready(tag) => installed_line(tag),
         Install::Downloading { .. } | Install::Installing => format!("Installing {}…", r.tag),
         _ if r.prerelease => format!("Test build {} available", r.tag),
         _ => format!("RSFaceTracking {} available", r.tag),
@@ -597,6 +653,14 @@ fn about_page(ui: &mut egui::Ui, s: &mut Settings, v: &View, out: &mut Vec<Actio
                     ui.label(caption(&format!("commit {commit}")));
                 }
             });
+            if let Some(v) = v.updated {
+                let r = ui.label(
+                    RichText::new(format!("Updated to {}: see What's new", tagged(v)))
+                        .size(SIZE_BODY)
+                        .color(ACCENT),
+                );
+                track(ui, "Updated line", r);
+            }
             updates_card(ui, s, v.update, out);
         });
         card(&mut c[1], icons::HELP, "Something wrong?", |ui| {
@@ -667,14 +731,22 @@ fn updates_card(ui: &mut egui::Ui, s: &mut Settings, u: &update::State, out: &mu
     let r = ui.checkbox(&mut s.updates.check, "Check at start and every 6 hours");
     track(ui, "Check automatically", r);
     let r = ui
+        .checkbox(&mut s.updates.auto_install, "Install updates automatically")
+        .on_hover_text("Downloads a new version in the background, checks its SHA-256 and swaps it in. It starts the next time SteamVR starts RSFaceTracking; tracking is never interrupted.");
+    track(ui, "Install automatically", r);
+    let r = ui
         .checkbox(&mut s.updates.prereleases, "Include test builds")
         .on_hover_text(
-            "Pre-release builds for testers. During the beta, every RSFaceTracking release is one.",
+            "Pre-release builds for testers. On by default when you're running a test build.",
         );
     track(ui, "Include test builds", r);
     note(
         ui,
-        "Only asks GitHub which version is newest. Nothing installs until you press Install.",
+        if s.updates.auto_install {
+            "Asks GitHub which version is newest. A new one is downloaded from GitHub, its SHA-256 checked, and used from the next SteamVR start."
+        } else {
+            "Only asks GitHub which version is newest. Nothing installs until you press Install."
+        },
     );
 }
 
@@ -691,11 +763,14 @@ fn available_ui(
     } else {
         "Version"
     };
-    ui.label(
-        RichText::new(format!("{kind} {} is available", r.tag))
-            .font(medium(SIZE_BODY + 1.0))
-            .color(ACCENT),
-    );
+    // Once installed, the installed line below says it all.
+    if !matches!(u.install, Install::Ready(_)) {
+        ui.label(
+            RichText::new(format!("{kind} {} is available", r.tag))
+                .font(medium(SIZE_BODY + 1.0))
+                .color(ACCENT),
+        );
+    }
     if !r.notes.trim().is_empty() {
         egui::CollapsingHeader::new(body_muted(&format!("What's new in {}", r.tag)))
             .id_source(("whats-new", r.tag.as_str()))
@@ -721,14 +796,27 @@ fn available_ui(
             ui.add(egui::ProgressBar::new(1.0).text("Checking and installing…"));
         }
         Install::Ready(tag) => {
-            ui.label(body_muted(&format!("{tag} is installed and checked.")));
-            let r = ui.button("Restart RSFaceTracking").on_hover_text(
-                "Closes RSFaceTracking and starts the new version. Your settings are kept; tracking pauses for a moment.",
+            let l = ui.label(
+                RichText::new(installed_line(tag))
+                    .font(medium(SIZE_BODY + 1.0))
+                    .color(ACCENT),
             );
-            if track(ui, "Restart", r).clicked() {
+            track(ui, "Installed line", l);
+            let r = ui.button("Restart now").on_hover_text(RESTART_HINT);
+            if track(ui, "Restart now", r).clicked() {
                 out.push(Action::RestartForUpdate);
             }
-            note(ui, "Or it switches the next time SteamVR starts it.");
+            note(
+                ui,
+                "Checked against its SHA-256. Tracking keeps running meanwhile.",
+            );
+        }
+        Install::Failed(e) if s.updates.auto_install => {
+            // Quietly: it tries again at the next check by itself.
+            ui.label(body_muted(&format!(
+                "Couldn't install it yet ({e}). Nothing was changed; RSFaceTracking tries again at the next check."
+            )));
+            update_buttons(ui, s, r, true, out);
         }
         Install::Failed(e) => {
             ui.label(
@@ -861,6 +949,7 @@ mod tests {
                     &View {
                         status: &st,
                         update: &up,
+                        updated: Some("0.1.0-beta.3"),
                     },
                 );
             });
@@ -888,6 +977,7 @@ mod tests {
             s: Settings,
             st: Status,
             update: update::State,
+            updated: Option<String>,
             t: f64,
         }
 
@@ -901,6 +991,7 @@ mod tests {
                     s: Settings::default(),
                     st: Status::default(),
                     update: update::State::default(),
+                    updated: None,
                     t: 0.0,
                 };
                 r.frame(vec![]);
@@ -921,6 +1012,7 @@ mod tests {
                 let v = View {
                     status: &self.st,
                     update: &self.update,
+                    updated: self.updated.as_deref(),
                 };
                 let (page, s) = (&mut self.page, &mut self.s);
                 let mut out = Vec::new();
@@ -1016,15 +1108,22 @@ mod tests {
                 r.click("Release page"),
                 vec![Action::OpenReleasePage(rel.url.clone())]
             );
-            assert!(
+            assert_eq!(
                 r.s.updates.prereleases,
-                "test builds are on during the beta"
+                update::is_prerelease_build(),
+                "test builds follow this build's channel"
             );
-            let before = r.s.clone();
+            let (pre, before) = (r.s.updates.prereleases, r.s.clone());
             r.click("Include test builds");
-            assert!(!r.s.updates.prereleases);
+            assert_eq!(r.s.updates.prereleases, !pre);
             r.click("Check automatically");
             assert!(!r.s.updates.check);
+            assert!(
+                r.s.updates.auto_install,
+                "automatic installs are on by default"
+            );
+            r.click("Install automatically");
+            assert!(!r.s.updates.auto_install);
             assert!(
                 !r.s.bridge_differs(&before),
                 "update preferences leave the bridge alone"
@@ -1058,7 +1157,68 @@ mod tests {
             );
             r.update.install = Install::Ready("v9.9.9".into());
             r.frame(vec![]);
-            assert_eq!(r.click("Restart"), vec![Action::RestartForUpdate]);
+            assert_eq!(r.click("Restart now"), vec![Action::RestartForUpdate]);
+        }
+
+        #[test]
+        fn installed_by_itself_then_restart_now_or_next_time() {
+            // Installed in the background: no Install button, the line
+            // says when it starts, and Restart now is there (About and
+            // the footer) but never pressed for you.
+            let mut r = Rig::new();
+            found(&mut r);
+            r.update.install = Install::Ready("v9.9.9".into());
+            assert!(r.frame(vec![]).is_empty(), "no restart by itself");
+            assert!(r.shown("Update notice"), "the footer says it");
+            assert!(r.shown("Footer restart now"));
+            assert!(r.frame(vec![]).is_empty());
+            r.click("About");
+            assert!(r.shown("Installed line"));
+            assert!(!r.shown("Install update"));
+            assert_eq!(r.click("Restart now"), vec![Action::RestartForUpdate]);
+            r.click("Status");
+            assert_eq!(
+                r.click("Footer restart now"),
+                vec![Action::RestartForUpdate]
+            );
+            assert_eq!(
+                update_notice(&r.update, &r.s.updates).as_deref(),
+                Some("v9.9.9 is installed: it starts next time SteamVR starts RSFaceTracking")
+            );
+        }
+
+        #[test]
+        fn a_failed_background_install_is_shown_quietly_with_try_again() {
+            let mut r = Rig::new();
+            r.click("About");
+            found(&mut r);
+            r.update.install = Install::Failed("download is damaged (checksum mismatch)".into());
+            assert!(!r.shown("Installed line"));
+            assert!(!r.shown("Footer restart now"));
+            assert_eq!(r.click("Install update"), vec![Action::InstallUpdate]);
+        }
+
+        #[test]
+        fn updated_note_once_then_about() {
+            let mut r = Rig::new();
+            assert!(
+                !r.shown("Updated note"),
+                "only on a new version's first start"
+            );
+            r.updated = Some("0.1.0-beta.3".into());
+            assert!(r.shown("Updated note"));
+            r.click("Updated note");
+            assert_eq!(r.page.tab, Tab::About);
+            assert!(r.shown("Updated line"), "About says it");
+            assert!(!r.shown("Updated note"), "the header doesn't any more");
+            r.click("Status");
+            assert!(!r.shown("Updated note"));
+            // Visiting About counts too.
+            let mut r = Rig::new();
+            r.updated = Some("0.1.0-beta.3".into());
+            r.click("About");
+            r.click("Sources");
+            assert!(!r.shown("Updated note"));
         }
 
         #[test]

@@ -4,7 +4,7 @@
 |---|---|---|
 | Built by | `.github/workflows/release.yml`, job `github` | same workflow, job `steam` (off for now) |
 | Cargo features | default | `--features steam` |
-| Updates | In the app: About › Updates (see below). | Steam updates it; the in-app updater is off. |
+| Updates | In the app, by itself: installed in the background, used from the next start (see below). | Steam updates it; the in-app updater is off. |
 | Testers | Pre-releases (`v0.1.0-beta.1`) | A Steam beta branch (default `testers`) |
 
 ## Cutting a GitHub release
@@ -41,7 +41,7 @@
    `.exe.sha256` that the in-app updater downloads. Each has a SHA-256
    file.
 
-## How the update notice works
+## How in-app updates work
 
 - GitHub release builds only. Local builds (no `RSF_VERSION`) and the
   Steam build never check.
@@ -51,28 +51,49 @@
   anonymous GET, generic User-Agent, nothing about the user is sent).
   Neither the dashboard loop nor the bridge thread ever waits for it:
   the loop reads what it found four times a second.
-- If a newer version exists, the footer says so on every tab (a dot marks
-  About) and About › Updates offers **Install update**, **Release page**,
-  **Skip this version** and **Check now**.
+- If a newer version exists (and isn't the one the user skipped), with
+  **Install updates automatically** on (the default) the same background
+  thread installs it with no click (below). The footer then says
+  "`<tag>` is installed: it starts next time SteamVR starts
+  RSFaceTracking" with **Restart now**, and so does About › Updates.
+  RSFaceTracking never restarts by itself mid-session: that would drop
+  eye and face tracking for a moment. With the setting off, the footer
+  says a version is available (a dot marks About) and About › Updates
+  offers **Install update**, **Release page**, **Skip this version** and
+  **Check now**, as before.
+- A failed download, checksum or swap changes nothing and is shown
+  quietly in About; the automatic install tries again at the next check
+  (6 hours on, **Check now**, or a changed test-builds setting), never in
+  a loop. **Try again** retries at once.
 - Versions compare like semver with the full tag, so `0.1.0-beta.2` is
   offered to `0.1.0-beta.1`. Drafts are ignored. Pre-releases are offered
-  only with **Include test builds**, which is on by default during the
-  beta (every release so far is a pre-release); turn that default off in
-  `crates/rsf-app/src/settings.rs` with the first stable release. Release
-  pages outside this repository's releases are ignored, and so are
-  downloads outside `github.com/affectioned/RSFaceTracking/releases/download/`.
+  only with **Include test builds**, which follows the build's channel
+  by default: on when the running build is a pre-release (its version
+  has a `-`), off on a stable build. So testers move from beta to beta,
+  and the first stable release's users get only stable releases, with no
+  code change. Release pages outside this repository's releases are
+  ignored, and so are downloads outside
+  `github.com/affectioned/RSFaceTracking/releases/download/`.
+- Existing settings are brought up once: `[updates] revision` (missing =
+  0) below `UPDATES_REVISION` (1) gets check on, automatic installs on
+  and test builds following the channel, then the revision is stored, so
+  anything the user changes afterwards sticks. Bump `UPDATES_REVISION`
+  and extend `UpdatesCfg::migrate` when the defaults change again.
 - Changing the update preferences never restarts the bridge (other
   settings do).
-- **Install update** downloads the `.exe.sha256` first, then the exe,
-  checks the hash and the `MZ` header, renames the running exe to
+- The install downloads the `.exe.sha256` first, then the exe, checks
+  the hash and the `MZ` header, renames the running exe to
   `rsfacetracking.old.exe` and writes the new one in its place (put back
-  on any failure). Tracking keeps running meanwhile. **Restart
-  RSFaceTracking** starts the new exe with `--after-update <pid>` and
-  quits; the new copy waits for the old one to exit (it holds the
-  single-instance lock `Local\RSFaceTracking.single-instance` and the
-  tracker ports), registers with SteamVR as usual and deletes
-  `rsfacetracking.old.exe`. Without the restart, the new version starts
-  the next time SteamVR starts it.
+  on any failure). Tracking keeps running meanwhile. **Restart now**
+  starts the new exe with `--after-update <pid>` and quits; the new copy
+  waits for the old one to exit (it holds the single-instance lock
+  `Local\RSFaceTracking.single-instance` and the tracker ports),
+  registers with SteamVR as usual and deletes `rsfacetracking.old.exe`.
+  Without it, the new version starts the next time SteamVR starts it.
+- The first start of a new version says "Updated to `<version>`" once
+  (in the header until About is opened, and in About › Updates for that
+  run), from `[updates] last_version`. A first install and local builds
+  say nothing.
 
 ## What testers do
 

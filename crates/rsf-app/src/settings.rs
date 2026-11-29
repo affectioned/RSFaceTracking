@@ -1,5 +1,5 @@
 //! settings.toml: which trackers to listen for, where VRChat is, and
-//! the update check.
+//! updates.
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -79,34 +79,87 @@ pub struct Settings {
     pub vrchat_port: u16,
     /// Eye smoothing (One Euro filter).
     pub smoothing: rsf_core::smooth::Smoothing,
-    /// The update check (About tab). Not the bridge's business: changing
-    /// it never restarts the bridge.
+    /// Updates (About tab). Not the bridge's business: changing them
+    /// never restarts the bridge.
     pub updates: UpdatesCfg,
 }
 
-/// The update notice (GitHub builds; Steam updates its own builds).
-/// Only ever tells you: installing is always your click.
+/// Updates (GitHub builds; Steam updates its own builds). By default a
+/// newer version is downloaded, checked and installed in the background,
+/// and starts the next time SteamVR starts RSFaceTracking.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UpdatesCfg {
     /// Ask GitHub for a newer version at start and every 6 hours.
     pub check: bool,
+    /// Download, verify and install a newer version without a click (it
+    /// starts next time; never a restart mid-session).
+    pub auto_install: bool,
     /// Also offer test (pre-release) builds.
     pub prereleases: bool,
     /// A version the user chose to skip (its tag).
     pub skipped: String,
+    /// The version that ran last; a different one now means "just
+    /// updated" (said once).
+    pub last_version: String,
+    /// Which [`UPDATES_REVISION`] these preferences were brought up to.
+    /// Missing in older files (0), so they get [`UpdatesCfg::migrate`].
+    #[serde(default)]
+    pub revision: u32,
+}
+
+/// Bump when the update defaults change in a way existing settings
+/// should pick up once (see [`UpdatesCfg::migrate`]).
+/// 1: automatic installs, and test builds following this build's channel.
+pub const UPDATES_REVISION: u32 = 1;
+
+impl UpdatesCfg {
+    /// Fresh preferences for a build on the test channel (`prerelease`)
+    /// or the stable one.
+    pub fn for_channel(prerelease: bool) -> Self {
+        Self {
+            check: true,
+            auto_install: true,
+            // Test builds follow your channel: a beta build hears of the
+            // next beta, a stable build only of stable releases.
+            prereleases: prerelease,
+            skipped: String::new(),
+            last_version: String::new(),
+            revision: UPDATES_REVISION,
+        }
+    }
+
+    /// Bring preferences from before [`UPDATES_REVISION`] up to it, once:
+    /// checks and automatic installs on, test builds following this
+    /// build's channel. Later changes by the user stick (the revision is
+    /// stored). True when anything changed.
+    pub fn migrate(&mut self, prerelease_build: bool) -> bool {
+        if self.revision >= UPDATES_REVISION {
+            return false;
+        }
+        let fresh = Self::for_channel(prerelease_build);
+        self.check = fresh.check;
+        self.auto_install = fresh.auto_install;
+        self.prereleases = fresh.prereleases;
+        self.revision = UPDATES_REVISION;
+        true
+    }
+
+    /// First start of a new version? Returns it once ("Updated to ...")
+    /// and remembers it. A first install (nothing ran before) and local
+    /// builds say nothing.
+    pub fn take_updated(&mut self, current: &str, dev_build: bool) -> Option<String> {
+        if dev_build {
+            return None;
+        }
+        let last = std::mem::replace(&mut self.last_version, current.to_string());
+        (!last.is_empty() && last != current).then(|| current.to_string())
+    }
 }
 
 impl Default for UpdatesCfg {
     fn default() -> Self {
-        Self {
-            check: true,
-            // On while RSFaceTracking is in beta: every release so far is
-            // a pre-release, so with this off nobody would hear of one.
-            // Turn the default off with the first stable release.
-            prereleases: true,
-            skipped: String::new(),
-        }
+        Self::for_channel(crate::update::is_prerelease_build())
     }
 }
 
@@ -180,7 +233,8 @@ mod tests {
         assert!(
             !partial.sources.frame && partial.sources.babble_osc && partial.vrchat_port == 9000
         );
-        assert!(partial.updates.check && partial.updates.prereleases);
+        assert!(partial.updates.check && partial.updates.auto_install);
+        assert_eq!(partial.updates.revision, UPDATES_REVISION);
         assert!(partial.updates.skipped.is_empty());
     }
 
@@ -189,9 +243,79 @@ mod tests {
         let a = Settings::default();
         let mut b = a.clone();
         b.updates.check = false;
+        b.updates.auto_install = false;
+        b.updates.prereleases = !a.updates.prereleases;
         b.updates.skipped = "v9.9.9".into();
+        b.updates.last_version = "0.0.1".into();
+        b.updates.revision = 0;
         assert!(!b.bridge_differs(&a));
         b.sources.pico = false;
         assert!(b.bridge_differs(&a));
+    }
+
+    #[test]
+    fn test_builds_follow_the_channel() {
+        assert!(UpdatesCfg::for_channel(true).prereleases);
+        assert!(!UpdatesCfg::for_channel(false).prereleases);
+        for pre in [true, false] {
+            let c = UpdatesCfg::for_channel(pre);
+            assert!(c.check && c.auto_install);
+            assert_eq!(c.revision, UPDATES_REVISION);
+        }
+        // This build: a pre-release (or local "-dev") build has them on.
+        assert_eq!(
+            UpdatesCfg::default().prereleases,
+            crate::update::CURRENT.contains('-')
+        );
+    }
+
+    /// settings.toml as RSFaceTracking 0.1.0-beta.2 wrote it: no
+    /// auto_install, last_version or revision; the user had turned the
+    /// check and test builds off.
+    const OLD: &str = "[sources]\nframe = true\n\n[updates]\ncheck = false\nprereleases = false\nskipped = \"v0.1.0-beta.3\"\n";
+
+    #[test]
+    fn old_settings_are_migrated_once_and_later_changes_stick() {
+        let mut s: Settings = toml::from_str(OLD).unwrap();
+        assert_eq!(s.updates.revision, 0, "a missing revision is the oldest");
+        // A beta build picks up the new defaults.
+        assert!(s.updates.migrate(true));
+        assert!(s.updates.check && s.updates.auto_install && s.updates.prereleases);
+        assert_eq!(s.updates.revision, UPDATES_REVISION);
+        assert_eq!(s.updates.skipped, "v0.1.0-beta.3", "a skip is kept");
+        // Stored, and the user's later change sticks through restarts.
+        s.updates.auto_install = false;
+        s.updates.prereleases = false;
+        let mut again: Settings = toml::from_str(&toml::to_string_pretty(&s).unwrap()).unwrap();
+        assert!(!again.updates.migrate(true));
+        assert!(!again.updates.auto_install && !again.updates.prereleases);
+        assert_eq!(again, s);
+        // A stable build: test builds off.
+        let mut st: Settings = toml::from_str(OLD).unwrap();
+        st.updates.prereleases = true;
+        assert!(st.updates.migrate(false));
+        assert!(!st.updates.prereleases && st.updates.auto_install);
+        // Fresh settings already are at the revision.
+        let mut fresh = Settings::default();
+        assert!(!fresh.updates.migrate(true));
+        assert!(fresh.updates.check && fresh.updates.auto_install);
+    }
+
+    #[test]
+    fn updated_is_said_once_per_new_version() {
+        let mut u = UpdatesCfg::default();
+        // First install: nothing to say, but remembered.
+        assert_eq!(u.take_updated("0.1.0-beta.2", false), None);
+        assert_eq!(u.last_version, "0.1.0-beta.2");
+        assert_eq!(u.take_updated("0.1.0-beta.2", false), None);
+        // A new version starts: once.
+        assert_eq!(
+            u.take_updated("0.1.0-beta.3", false).as_deref(),
+            Some("0.1.0-beta.3")
+        );
+        assert_eq!(u.take_updated("0.1.0-beta.3", false), None);
+        // Local builds never say it, nor overwrite what ran last.
+        assert_eq!(u.take_updated("0.2.0-dev", true), None);
+        assert_eq!(u.last_version, "0.1.0-beta.3");
     }
 }

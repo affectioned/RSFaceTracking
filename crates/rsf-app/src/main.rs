@@ -104,13 +104,33 @@ fn run(after_update: bool) -> Result<()> {
     // The exe an update replaced (it couldn't be deleted while running).
     update::cleanup_after_update();
     let path = Settings::path();
-    let s = Settings::load(&path);
+    let mut s = Settings::load(&path);
+    let before = s.clone();
+    // Older update preferences pick up the new defaults once.
+    if s.updates.migrate(update::is_prerelease_build()) {
+        tracing::info!(
+            "update preferences brought up to revision {}",
+            settings::UPDATES_REVISION
+        );
+    }
+    // A new version's first start: said once ("Updated to ...").
+    let updated = s
+        .updates
+        .take_updated(update::CURRENT, update::is_dev_build());
+    if s != before {
+        if let Err(e) = s.save(&path) {
+            tracing::warn!("saving settings: {e:#}");
+        }
+    }
     tracing::info!(
         "{} starting{}; settings {}",
         update::version_line(),
         if after_update { " after an update" } else { "" },
         path.display()
     );
+    if let Some(v) = &updated {
+        tracing::info!("first start of {v}");
+    }
     let status: engine::Shared = Arc::new(Mutex::new(engine::Status::default()));
     let mut bridge = Running::start(&s, &status);
     // Update checks on their own thread, one for the whole run (not one
@@ -119,10 +139,17 @@ fn run(after_update: bool) -> Result<()> {
     // With SteamVR: the dashboard tab, until SteamVR quits. Without it:
     // keep bridging (desktop VRChat, testing) and look for it again.
     loop {
-        match vr::run(&path, s.clone(), &status, &mut updater, |new| {
-            bridge.stop();
-            bridge = Running::start(new, &status);
-        }) {
+        match vr::run(
+            &path,
+            s.clone(),
+            &status,
+            &mut updater,
+            updated.as_deref(),
+            |new| {
+                bridge.stop();
+                bridge = Running::start(new, &status);
+            },
+        ) {
             Ok(()) => break,
             Err(e) => {
                 tracing::info!("no SteamVR yet ({e:#}); bridging without the dashboard");
@@ -218,8 +245,9 @@ fn screenshots(dir: &Path) -> Result<()> {
         }
     }
     let mut s = Settings::default();
-    // About as a GitHub build: up to date, and (second picture) with a
-    // test build found and downloading, to check the install layout.
+    // About as a GitHub build: up to date, with a test build found and
+    // downloading, installed in the background (Restart now), and a new
+    // version's first start ("Updated to").
     let up_to_date = update::State {
         mode: update::Mode::Github,
         status: update::Status::UpToDate,
@@ -240,18 +268,57 @@ fn screenshots(dir: &Path) -> Result<()> {
         },
         ..up_to_date.clone()
     };
-    for (tab, name, scroll, update) in [
-        (ui::Tab::Status, "dashboard-status", None, &up_to_date),
-        (ui::Tab::Sources, "dashboard-sources", None, &up_to_date),
+    let installed = update::State {
+        install: update::Install::Ready("v0.1.0-beta.2".into()),
+        ..found.clone()
+    };
+    let new_version = Some("0.1.0-beta.2");
+    for (tab, name, scroll, update, updated) in [
+        (ui::Tab::Status, "dashboard-status", None, &up_to_date, None),
+        (
+            ui::Tab::Sources,
+            "dashboard-sources",
+            None,
+            &up_to_date,
+            None,
+        ),
         (
             ui::Tab::Sources,
             "dashboard-sources-more",
             Some(420.0),
             &up_to_date,
+            None,
         ),
-        (ui::Tab::Settings, "dashboard-settings", None, &up_to_date),
-        (ui::Tab::About, "dashboard-about", None, &up_to_date),
-        (ui::Tab::About, "dashboard-about-update", None, &found),
+        (
+            ui::Tab::Settings,
+            "dashboard-settings",
+            None,
+            &up_to_date,
+            None,
+        ),
+        (ui::Tab::About, "dashboard-about", None, &up_to_date, None),
+        (ui::Tab::About, "dashboard-about-update", None, &found, None),
+        (
+            ui::Tab::About,
+            "dashboard-about-installed",
+            None,
+            &installed,
+            None,
+        ),
+        (
+            ui::Tab::Status,
+            "dashboard-status-updated",
+            None,
+            &up_to_date,
+            new_version,
+        ),
+        (
+            ui::Tab::About,
+            "dashboard-about-updated",
+            None,
+            &up_to_date,
+            new_version,
+        ),
     ] {
         let mut panel = gpu::Panel::new(&g, [1920, 1080], 1.8, false)?;
         let mut page = ui::Page::on(tab);
@@ -264,6 +331,7 @@ fn screenshots(dir: &Path) -> Result<()> {
                     &ui::View {
                         status: &st,
                         update,
+                        updated,
                     },
                 );
             });
