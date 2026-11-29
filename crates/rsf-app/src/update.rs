@@ -35,9 +35,34 @@ pub const RELEASES_URL: &str = "https://github.com/affectioned/RSFaceTracking/re
 /// Where testers report problems.
 pub const ISSUES_URL: &str = "https://github.com/affectioned/RSFaceTracking/issues";
 
-/// Downloads must come from this repository's release assets.
-pub const DOWNLOAD_PREFIX: &str =
-    "https://github.com/affectioned/RSFaceTracking/releases/download/";
+/// Owners whose release pages and downloads are trusted: the original
+/// account, and the rsvr-apps organization the repository moves to.
+/// The check still asks the old address: GitHub redirects it after the
+/// move, and the releases it returns then live under rsvr-apps.
+pub const OWNERS: [&str; 2] = ["affectioned", "rsvr-apps"];
+
+fn repo_name() -> &'static str {
+    REPO.rsplit('/').next().unwrap_or(REPO)
+}
+
+/// This repository's releases list or one of its release pages, under
+/// either owner.
+pub fn is_release_page(u: &str) -> bool {
+    OWNERS.iter().any(|o| {
+        let base = format!("https://github.com/{o}/{}/releases", repo_name());
+        u == base || u.starts_with(&format!("{base}/"))
+    })
+}
+
+/// A release download of this repository, under either owner.
+pub fn is_download(u: &str) -> bool {
+    OWNERS.iter().any(|o| {
+        u.starts_with(&format!(
+            "https://github.com/{o}/{}/releases/download/",
+            repo_name()
+        ))
+    })
+}
 
 /// This build's version: the release tag it was made from (stamped by the
 /// release workflow, e.g. "0.1.0-beta.2"), else the Cargo version with
@@ -118,7 +143,7 @@ pub fn new_issue_url() -> String {
 pub struct Release {
     /// Tag as published, e.g. "v0.2.0" or "v0.2.0-beta.1".
     pub tag: String,
-    /// Release page (always under [`RELEASES_URL`]).
+    /// Release page (always passes [`is_release_page`]).
     pub url: String,
     /// A tester (pre-release) build.
     pub prerelease: bool,
@@ -194,8 +219,8 @@ impl Ord for Version {
 
 /// From a GitHub `/releases` response (JSON array), the newest release
 /// above `current`. Drafts are skipped; pre-releases only when
-/// `prereleases` is on. Release pages outside [`RELEASES_URL`] are
-/// rejected, and so are downloads outside [`DOWNLOAD_PREFIX`].
+/// `prereleases` is on. Release pages that fail [`is_release_page`] are
+/// rejected, and so are downloads that fail [`is_download`].
 pub fn newest_from_json(json: &str, current: &str, prereleases: bool) -> Option<Release> {
     let list: serde_json::Value = serde_json::from_str(json).ok()?;
     let current = Version::parse(current)?;
@@ -205,7 +230,7 @@ pub fn newest_from_json(json: &str, current: &str, prereleases: bool) -> Option<
     list.as_array()?
         .iter()
         .filter(|r| !flag(r, "draft") && (prereleases || !flag(r, "prerelease")))
-        .filter(|r| text(r, "html_url").is_some_and(|u| u.starts_with(&format!("{RELEASES_URL}/"))))
+        .filter(|r| text(r, "html_url").is_some_and(|u| is_release_page(&u)))
         .filter_map(|r| Version::parse(&text(r, "tag_name")?).map(|v| (v, r)))
         .filter(|(v, _)| *v > current)
         .max_by(|a, b| a.0.cmp(&b.0))
@@ -219,7 +244,7 @@ pub fn newest_from_json(json: &str, current: &str, prereleases: bool) -> Option<
                 assets.iter().find_map(|a| {
                     let name = text(a, "name")?;
                     let url = text(a, "browser_download_url")?;
-                    (name.ends_with(suffix) && url.starts_with(DOWNLOAD_PREFIX)).then_some(url)
+                    (name.ends_with(suffix) && is_download(&url)).then_some(url)
                 })
             };
             let (exe_url, sha_url) = (asset("-windows-x64.exe"), asset("-windows-x64.exe.sha256"));
@@ -276,10 +301,7 @@ pub fn download_via(
         anyhow::bail!("this release has no in-app download");
     };
     for u in [exe_url, sha_url] {
-        anyhow::ensure!(
-            u.starts_with(DOWNLOAD_PREFIX),
-            "refusing to download from {u}"
-        );
+        anyhow::ensure!(is_download(u), "refusing to download from {u}");
     }
     let sha_text = String::from_utf8(get(sha_url, 4096, &mut |_, _| {})?)?;
     let want =
@@ -406,10 +428,7 @@ fn get_url(
     max: usize,
     progress: &mut dyn FnMut(u64, Option<u64>),
 ) -> anyhow::Result<Vec<u8>> {
-    anyhow::ensure!(
-        url.starts_with(DOWNLOAD_PREFIX),
-        "refusing to download from {url}"
-    );
+    anyhow::ensure!(is_download(url), "refusing to download from {url}");
     let path = &url["https://github.com".len()..];
     http_get("github.com", path, max, progress)
 }
@@ -432,7 +451,7 @@ fn sha256(_data: &[u8]) -> anyhow::Result<[u8; 32]> {
 /// Open a release page in the default browser. Refuses anything that
 /// isn't one of RSFaceTracking's GitHub release pages.
 pub fn open_release_page(url: &str) -> bool {
-    if !url.starts_with(&format!("{RELEASES_URL}/")) && url != RELEASES_URL {
+    if !is_release_page(url) {
         return false;
     }
     open_url(url);
@@ -899,6 +918,32 @@ fn run_install(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn both_owners_are_trusted_and_nobody_else() {
+        let name = repo_name();
+        for o in ["affectioned", "rsvr-apps"] {
+            assert!(is_release_page(&format!(
+                "https://github.com/{o}/{name}/releases/tag/v1.0.0"
+            )));
+            assert!(is_release_page(&format!(
+                "https://github.com/{o}/{name}/releases"
+            )));
+            assert!(is_download(&format!(
+                "https://github.com/{o}/{name}/releases/download/v1.0.0/x.exe"
+            )));
+        }
+        assert!(!is_release_page(&format!(
+            "https://github.com/evil/{name}/releases/tag/v1.0.0"
+        )));
+        assert!(!is_release_page(&format!(
+            "https://github.com/rsvr-apps/{name}Evil/releases/tag/v1"
+        )));
+        assert!(!is_download(&format!(
+            "https://github.com/evil/{name}/releases/download/v1/x.exe"
+        )));
+        assert!(!is_download("https://evil.example/x.exe"));
+    }
     use super::*;
 
     fn v(s: &str) -> Version {
