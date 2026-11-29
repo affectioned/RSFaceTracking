@@ -6,7 +6,7 @@ VRCFaceTracking, in the RSOverlay family. Written in Rust.
 > Early beta. Steam release planned. Tested on a Steam Frame; the other
 > headsets are built from their published formats and VRCFaceTracking's
 > behaviour, with tests, and should work. Reports welcome:
-> [issues](https://github.com/affectioned/RSFaceTracking/issues).
+> [issues](https://github.com/rsvr-apps/RSFaceTracking/issues).
 
 ![Status: your eyes and face live, the tracker and what VRChat gets](docs/store/dashboard-status.png)
 
@@ -70,7 +70,7 @@ SteamVR it keeps bridging in the background.
   your local network (the link to your headset). The only thing that
   goes online is updating, and exactly this:
   - one anonymous HTTPS GET to
-    `api.github.com/repos/affectioned/RSFaceTracking/releases` at start
+    `api.github.com/repos/rsvr-apps/RSFaceTracking/releases` at start
     and every 6 hours, to see which version is newest. It carries a
     generic `RSFaceTracking` User-Agent and nothing about you, your PC,
     your headset or your face

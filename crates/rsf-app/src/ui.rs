@@ -1066,7 +1066,7 @@ mod tests {
 
         /// A GitHub build that found `v9.9.9` with an in-app download.
         fn found(r: &mut Rig) -> Release {
-            let dl = "https://github.com/affectioned/RSFaceTracking/releases/download/v9.9.9";
+            let dl = "https://github.com/rsvr-apps/RSFaceTracking/releases/download/v9.9.9";
             let rel = Release {
                 tag: "v9.9.9".into(),
                 url: format!("{}/tag/v9.9.9", update::RELEASES_URL),

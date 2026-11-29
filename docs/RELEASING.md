@@ -18,7 +18,7 @@
    --screenshot <dir>`, see `docs/store`), commit them (refresh
    `docs/store/` or add `docs/releases/<tag>/`), and link them pinned to
    the tag:
-   `![Caption](https://raw.githubusercontent.com/affectioned/RSFaceTracking/<tag>/docs/store/<file>.png)`.
+   `![Caption](https://raw.githubusercontent.com/rsvr-apps/RSFaceTracking/<tag>/docs/store/<file>.png)`.
 3. Tag and push. **Pushing the tag publishes the release straight away.**
 
    ```sh
@@ -47,7 +47,7 @@
   Steam build never check.
 - At start and every 6 hours while the SteamVR dashboard tab runs, a
   background thread asks
-  `api.github.com/repos/affectioned/RSFaceTracking/releases` (one
+  `api.github.com/repos/rsvr-apps/RSFaceTracking/releases` (one
   anonymous GET, generic User-Agent, nothing about the user is sent).
   Neither the dashboard loop nor the bridge thread ever waits for it:
   the loop reads what it found four times a second.
@@ -73,7 +73,7 @@
   and the first stable release's users get only stable releases, with no
   code change. Release pages outside this repository's releases are
   ignored, and so are downloads outside
-  `github.com/affectioned/RSFaceTracking/releases/download/`.
+  `github.com/rsvr-apps/RSFaceTracking/releases/download/`.
 - Existing settings are brought up once: `[updates] revision` (missing =
   0) below `UPDATES_REVISION` (1) gets check on, automatic installs on
   and test builds following the channel, then the revision is stored, so

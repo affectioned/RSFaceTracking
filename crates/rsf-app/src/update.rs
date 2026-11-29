@@ -26,19 +26,19 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// GitHub `owner/repo` the releases come from.
-pub const REPO: &str = "affectioned/RSFaceTracking";
+pub const REPO: &str = "rsvr-apps/RSFaceTracking";
 
 /// Every release page link must start with this (it's opened in the
 /// browser, so a URL from the response is never trusted blindly).
-pub const RELEASES_URL: &str = "https://github.com/affectioned/RSFaceTracking/releases";
+pub const RELEASES_URL: &str = "https://github.com/rsvr-apps/RSFaceTracking/releases";
 
 /// Where testers report problems.
-pub const ISSUES_URL: &str = "https://github.com/affectioned/RSFaceTracking/issues";
+pub const ISSUES_URL: &str = "https://github.com/rsvr-apps/RSFaceTracking/issues";
 
 /// Owners whose release pages and downloads are trusted: the original
 /// account, and the rsvr-apps organization the repository moves to.
-/// The check still asks the old address: GitHub redirects it after the
-/// move, and the releases it returns then live under rsvr-apps.
+/// Builds from before the move ask the old address, which GitHub
+/// redirects; the releases it returns live under rsvr-apps.
 pub const OWNERS: [&str; 2] = ["affectioned", "rsvr-apps"];
 
 fn repo_name() -> &'static str {
@@ -950,8 +950,8 @@ mod tests {
         Version::parse(s).unwrap()
     }
 
-    const PAGE: &str = "https://github.com/affectioned/RSFaceTracking/releases/tag";
-    const DL: &str = "https://github.com/affectioned/RSFaceTracking/releases/download";
+    const PAGE: &str = "https://github.com/rsvr-apps/RSFaceTracking/releases/tag";
+    const DL: &str = "https://github.com/rsvr-apps/RSFaceTracking/releases/download";
 
     #[test]
     fn versions_order_like_semver() {
@@ -1078,7 +1078,7 @@ mod tests {
     fn downloads_refuse_other_hosts() {
         assert!(get_url("https://evil.example/x.exe", 10, &mut |_, _| {}).is_err());
         assert!(get_url(
-            "https://github.com/affectioned/RSOverlay/releases/download/v1/x.exe",
+            "https://github.com/rsvr-apps/RSOverlay/releases/download/v1/x.exe",
             10,
             &mut |_, _| {}
         )
@@ -1089,14 +1089,14 @@ mod tests {
     fn release_pages_only_from_this_repo() {
         assert!(!open_release_page("https://evil.example/"));
         assert!(!open_release_page(
-            "https://github.com/affectioned/RSFaceTracking/releasesX"
+            "https://github.com/rsvr-apps/RSFaceTracking/releasesX"
         ));
     }
 
     #[test]
     fn issue_link_carries_the_version() {
         let u = new_issue_url();
-        assert!(u.starts_with("https://github.com/affectioned/RSFaceTracking/issues/new?body="));
+        assert!(u.starts_with("https://github.com/rsvr-apps/RSFaceTracking/issues/new?body="));
         assert!(u.contains(CURRENT));
         assert!(!u.contains(' '));
     }
@@ -1222,7 +1222,7 @@ mod sandbox {
     use std::path::PathBuf;
 
     fn release() -> Release {
-        let base = "https://github.com/affectioned/RSFaceTracking/releases/download/v9.9.9/";
+        let base = "https://github.com/rsvr-apps/RSFaceTracking/releases/download/v9.9.9/";
         Release {
             tag: "v9.9.9".into(),
             url: format!("{RELEASES_URL}/tag/v9.9.9"),
