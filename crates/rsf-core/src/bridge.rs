@@ -82,6 +82,8 @@ pub struct Bridge {
     pub source: Option<(Source, f64)>,
     /// Calms the raw samples before they reach VRChat.
     pub smoother: crate::smooth::EyeSmoother,
+    /// The same for the face expressions.
+    pub face_smoother: crate::smooth::FaceSmoother,
 }
 
 impl std::fmt::Debug for Plan {
@@ -151,6 +153,7 @@ impl Bridge {
             return plan.frame(&Tracking::default(), &mut self.pupils);
         }
         let calm = self.smoother.apply(&self.tracking, now);
+        let calm = self.face_smoother.apply(&calm, now);
         plan.frame(&calm, &mut self.pupils)
     }
 }

@@ -493,12 +493,21 @@ fn draw_eye(p: &egui::Painter, area: egui::Rect, e: &Eye, widen: f32, live: bool
 fn settings_page(ui: &mut egui::Ui, s: &mut Settings) {
     ui.columns(2, |c| {
         card(&mut c[0], icons::EYE, "Smoothing", |ui| {
+            ui.label("Eyes");
             ui.horizontal(|ui| {
                 for l in rsf_core::smooth::Smoothing::ALL {
                     ui.selectable_value(&mut s.smoothing, l, l.label());
                 }
             });
             note(ui, "Calms the tracker's jitter so your eyes rest like real ones; quick glances still land fast. Natural suits most people.");
+            ui.add_space(8.0);
+            ui.label("Face");
+            ui.horizontal(|ui| {
+                for l in rsf_core::smooth::Smoothing::ALL {
+                    ui.selectable_value(&mut s.face_smoothing, l, l.label());
+                }
+            });
+            note(ui, "Steadies held expressions (smiles, brows, cheeks); the mouth stays quick so it keeps up with your voice. Light suits most people; more helps with a phone or webcam.");
         });
     });
 }

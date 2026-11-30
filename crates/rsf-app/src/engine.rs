@@ -101,6 +101,7 @@ fn run(settings: Settings, status: Shared, stop: Arc<AtomicBool>) {
     let mut link = bfr::Link::new(mid, "RSFaceTracking");
     let mut bridge = Bridge::default();
     bridge.smoother = rsf_core::smooth::EyeSmoother::new(settings.smoothing);
+    bridge.face_smoother = rsf_core::smooth::FaceSmoother::new(settings.face_smoothing);
     let (avatar_tx, avatar_rx) = mpsc::channel::<Avatar>();
     // Polling VRChat for the avatar id: answers, one poll at a time.
     let (id_tx, id_rx) = mpsc::channel::<String>();

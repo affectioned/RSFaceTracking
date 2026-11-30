@@ -100,6 +100,9 @@ pub struct Settings {
     pub vrchat_port: u16,
     /// Eye smoothing (One Euro filter).
     pub smoothing: rsf_core::smooth::Smoothing,
+    /// Face expression smoothing; lighter by default so lip sync keeps
+    /// up (older settings files get this default).
+    pub face_smoothing: rsf_core::smooth::Smoothing,
     /// Updates (About tab). Not the bridge's business: changing them
     /// never restarts the bridge.
     pub updates: UpdatesCfg,
@@ -190,6 +193,7 @@ impl Default for Settings {
             sources: Sources::default(),
             vrchat_port: 9000,
             smoothing: Default::default(),
+            face_smoothing: rsf_core::smooth::Smoothing::Light,
             updates: UpdatesCfg::default(),
         }
     }
@@ -240,6 +244,16 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn older_settings_get_light_face_smoothing() {
+        let s: Settings = toml::from_str("smoothing = \"heavy\"\n").unwrap();
+        assert_eq!(s.smoothing, rsf_core::smooth::Smoothing::Heavy);
+        assert_eq!(s.face_smoothing, rsf_core::smooth::Smoothing::Light);
+        let mut b = s.clone();
+        b.face_smoothing = rsf_core::smooth::Smoothing::Off;
+        assert!(b.bridge_differs(&s), "changing it restarts the bridge");
+    }
 
     #[test]
     fn round_trips_and_fills_defaults() {

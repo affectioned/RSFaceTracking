@@ -27,7 +27,7 @@ Alternative to **VRCFaceTracking** · Free · Windows · SteamVR · MIT OR Apach
 - Avatars made for VRCFaceTracking work unchanged
 - Avatars with VRChat's own face tracking work too
 - Avatars with neither still get eye tracking
-- Smoothing so your eyes move like real eyes, not jittery
+- Smoothing for eyes and face, so they move like real ones, not jittery
 
 **No headset tracking?**
 
