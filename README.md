@@ -1,7 +1,7 @@
 # RSFaceTracking
 
-Eye and face tracking for VRChat: a small, fast replacement for
-VRCFaceTracking, in the RSOverlay family. Written in Rust.
+Eye and face tracking for VRChat: a free, open-source, small and fast
+**VRCFaceTracking alternative**, in the RSOverlay family. Written in Rust.
 
 > Early beta. Steam release planned. Tested on a Steam Frame; the other
 > headsets are built from their published formats and VRCFaceTracking's
