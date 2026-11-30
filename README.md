@@ -20,6 +20,13 @@ Eye and face tracking for VRChat: a free, open-source, small and fast
 renders with demo values (`rsfacetracking --screenshot docs/store`, then
 `python tools/make-overview.py`).</sub>
 
+## Why RSFaceTracking
+
+VRCFaceTracking is what everyone uses, but its recent releases drew a lot of bug reports, it's a large .NET app, it sends crash reports to a third-party service (Sentry), and every headset needs a separate module installed.
+
+RSFaceTracking is one small native app with every supported headset built in, no telemetry, a SteamVR dashboard tab next to its desktop window, and the same avatar parameters VRCFaceTracking sends, so avatars built for it work unchanged.
+
+
 ## What it does
 
 It takes eye and face data from your headset and drives your VRChat avatar with it,
