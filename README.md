@@ -5,7 +5,7 @@
 
 **Eye and face tracking for your VRChat avatar.**
 
-Free alternative to **VRCFaceTracking** · Windows · SteamVR · MIT OR Apache-2.0
+Alternative to **VRCFaceTracking** · Free · Windows · SteamVR · MIT OR Apache-2.0
 
 **[Download](https://github.com/rsvr-apps/RSFaceTracking/releases)** · [Website](https://rsvr-apps.github.io/rsfacetracking/) · or install with [RSVR Setup](https://github.com/rsvr-apps/RSVR-Setup/releases)
 
