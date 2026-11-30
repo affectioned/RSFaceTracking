@@ -145,17 +145,26 @@ fn run(after_update: bool) -> Result<()> {
             })
             .context("spawning the housekeeping thread")?;
     }
+    // One GPU device for the window and the dashboard.
+    let gpu = match gpu::Gpu::new() {
+        Ok(g) => Some(Arc::new(g)),
+        Err(e) => {
+            tracing::warn!("no GPU: {e:#}");
+            None
+        }
+    };
     // SteamVR: the dashboard tab while it's up, looked for until it is.
     let vr_thread = {
         let app = app.clone();
         let ctl = ctl.clone();
+        let gpu = gpu.clone();
         std::thread::Builder::new()
             .name("steamvr".into())
-            .spawn(move || vr::supervise(&app, &ctl))
+            .spawn(move || vr::supervise(&app, &ctl, gpu.as_ref()))
             .context("spawning the SteamVR thread")?
     };
     // The window, on this thread, until the app is done.
-    let r = desktop::run(app.clone(), ctl.clone(), true);
+    let r = desktop::run(app.clone(), ctl.clone(), gpu, true);
     ctl.quit.store(true, std::sync::atomic::Ordering::Relaxed);
     let _ = vr_thread.join();
     app::lock(&app).shutdown();

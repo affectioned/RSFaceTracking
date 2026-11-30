@@ -11,7 +11,7 @@ use crate::ui::Page;
 use anyhow::{Context, Result};
 use rsf_openvr::OpenVr;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tracing::{info, warn};
 
@@ -108,14 +108,17 @@ fn running_process_names() -> Vec<String> {
 /// [`crate::control::quits_on`]). Without SteamVR the app bridges on, and
 /// this keeps looking ("SteamVR starts later"). Ends early when the
 /// process is leaving.
-pub fn supervise(app: &Mutex<App>, ctl: &Control) {
+pub fn supervise(app: &Mutex<App>, ctl: &Control, gpu: Option<&Arc<Gpu>>) {
     let mut told = false;
     while !ctl.should_quit() {
         // Initialising OpenVR can itself start SteamVR: only ever do it
         // when SteamVR is already up (a cheap process check, every few
         // seconds). We never start it.
         let result = if should_try_openvr(running_process_names().iter().map(String::as_str)) {
-            run(app, ctl)
+            match gpu {
+                Some(g) => run(app, ctl, g),
+                None => Err(anyhow::anyhow!("no GPU")),
+            }
         } else {
             Err(anyhow::anyhow!("SteamVR isn't running"))
         };
@@ -144,7 +147,7 @@ pub fn supervise(app: &Mutex<App>, ctl: &Control) {
 
 /// Run until SteamVR quits, or the process leaves (the user closed the
 /// window, or pressed Restart now on an installed update).
-fn run(app: &Mutex<App>, ctl: &Control) -> Result<()> {
+fn run(app: &Mutex<App>, ctl: &Control, gpu: &Gpu) -> Result<()> {
     let vr = OpenVr::init().context("starting OpenVR")?;
     let system = vr.system().context("IVRSystem")?;
     let overlay = vr.overlay().context("IVROverlay")?;
@@ -156,8 +159,7 @@ fn run(app: &Mutex<App>, ctl: &Control) -> Result<()> {
         warn!("VRCFaceTracking also starts with SteamVR; it takes the same ports");
     }
 
-    let gpu = Gpu::new()?;
-    let mut panel = Panel::new(&gpu, DASH_PX, DASH_PPP, true)?;
+    let mut panel = Panel::new(gpu, DASH_PX, DASH_PPP, true)?;
     let (dash, thumb) = overlay
         .create_dashboard(DASH_KEY, "RSFaceTracking")
         .context("creating the dashboard tab")?;
@@ -217,7 +219,7 @@ fn run(app: &Mutex<App>, ctl: &Control) -> Result<()> {
                 events: std::mem::take(&mut pending),
                 ..Default::default()
             };
-            panel.render(&gpu, raw, |ctx| lock(app).frame(&mut page, ctx));
+            panel.render(gpu, raw, |ctx| lock(app).frame(&mut page, ctx));
             // "Restart now" (the new copy is started): the whole app leaves.
             if lock(app).exit_requested {
                 ctl.wake(Wake::Quit);

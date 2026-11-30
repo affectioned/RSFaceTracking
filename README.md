@@ -134,12 +134,15 @@ its window opens too.
 
 ## Performance targets
 
-| | Target |
-|---|---|
-| Cold start → bridging | < 1 s |
-| Idle RAM | < 60 MB |
-| CPU | < 1 % |
-| Added latency | ≤ 10 ms (100 Hz output) |
+| | Target | Measured |
+|---|---|---|
+| Cold start → bridging | < 1 s | |
+| Idle RAM | < 60 MB | ~138 MB working set with the window open: over target |
+| CPU | < 1 % | ~1.2 % of one core |
+| GPU memory (dedicated) | | ~104 MB (window and dashboard share one GPU device) |
+| Added latency | ≤ 10 ms (100 Hz output) | ≤ 10 ms (100 Hz output) |
+
+Measured 2026-11-30, idle, SteamVR running (null headset driver), on a desktop with an RTX 5080; CPU is % of one core.
 
 ## Building
 

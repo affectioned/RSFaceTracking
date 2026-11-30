@@ -110,7 +110,7 @@ fn pick_format(formats: &[wgpu::TextureFormat]) -> wgpu::TextureFormat {
 /// An open window and everything it draws with. Dropped on close.
 struct Win {
     window: Arc<Window>,
-    gpu: Gpu,
+    gpu: Arc<Gpu>,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     painter: Painter,
@@ -125,7 +125,7 @@ struct Win {
 }
 
 impl Win {
-    fn open<T>(elwt: &EventLoopWindowTarget<T>) -> Result<Win> {
+    fn open<T>(elwt: &EventLoopWindowTarget<T>, gpu: Arc<Gpu>) -> Result<Win> {
         let mut builder = WindowBuilder::new()
             .with_title("RSFaceTracking")
             .with_window_icon(window_icon())
@@ -140,7 +140,7 @@ impl Win {
             None => builder = builder.with_inner_size(LogicalSize::new(WANT.0, WANT.1)),
         }
         let window = Arc::new(builder.build(elwt).context("creating the window")?);
-        let (gpu, surface) = Gpu::with_surface(window.clone())?;
+        let surface = gpu.surface(window.clone())?;
         let caps = surface.get_capabilities(&gpu.adapter);
         let format = pick_format(&caps.formats);
         let size = window.inner_size();
@@ -259,7 +259,12 @@ impl Win {
 /// Run the window's event loop until the app is done: the window closed,
 /// SteamVR quit (after it ran), or "Restart now". Returns when it's time to
 /// stop the bridge. `open_now`: show the window at start.
-pub fn run(app: Arc<Mutex<App>>, ctl: Arc<Control>, open_now: bool) -> Result<()> {
+pub fn run(
+    app: Arc<Mutex<App>>,
+    ctl: Arc<Control>,
+    gpu: Option<Arc<Gpu>>,
+    open_now: bool,
+) -> Result<()> {
     let event_loop = EventLoopBuilder::<Wake>::with_user_event()
         .build()
         .context("creating the event loop")?;
@@ -273,14 +278,14 @@ pub fn run(app: Arc<Mutex<App>>, ctl: Arc<Control>, open_now: bool) -> Result<()
     event_loop
         .run(move |event, elwt| {
             match event {
-                Event::NewEvents(StartCause::Init) if open_now => open(&mut win, elwt),
+                Event::NewEvents(StartCause::Init) if open_now => open(&mut win, elwt, &gpu),
                 Event::UserEvent(Wake::Show) => match &win {
                     Some(w) => {
                         w.window.set_minimized(false);
                         w.window.focus_window();
                         w.window.request_redraw();
                     }
-                    None => open(&mut win, elwt),
+                    None => open(&mut win, elwt, &gpu),
                 },
                 Event::UserEvent(Wake::Quit) => elwt.exit(),
                 Event::WindowEvent { event, window_id } => {
@@ -335,8 +340,11 @@ pub fn run(app: Arc<Mutex<App>>, ctl: Arc<Control>, open_now: bool) -> Result<()
         .context("running the event loop")
 }
 
-fn open<T>(win: &mut Option<Win>, elwt: &EventLoopWindowTarget<T>) {
-    match Win::open(elwt) {
+fn open<T>(win: &mut Option<Win>, elwt: &EventLoopWindowTarget<T>, gpu: &Option<Arc<Gpu>>) {
+    let Some(gpu) = gpu else {
+        return warn!("no window: no GPU");
+    };
+    match Win::open(elwt, gpu.clone()) {
         Ok(w) => {
             info!("window open");
             *win = Some(w);

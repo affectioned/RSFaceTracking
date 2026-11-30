@@ -4,7 +4,10 @@
 use anyhow::{anyhow, Context, Result};
 use std::ffi::c_void;
 
+/// One wgpu device for the whole process: the desktop window and the
+/// SteamVR dashboard share it (a second device costs tens of MB of VRAM).
 pub struct Gpu {
+    pub instance: wgpu::Instance,
     pub adapter: wgpu::Adapter,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
@@ -12,21 +15,6 @@ pub struct Gpu {
 
 impl Gpu {
     pub fn new() -> Result<Gpu> {
-        Self::build(None).map(|(g, _)| g)
-    }
-
-    /// A device that can draw into `target` (the desktop window), and
-    /// that surface.
-    pub fn with_surface(
-        target: impl Into<wgpu::SurfaceTarget<'static>>,
-    ) -> Result<(Gpu, wgpu::Surface<'static>)> {
-        let (gpu, surface) = Self::build(Some(target.into()))?;
-        Ok((gpu, surface.context("no surface")?))
-    }
-
-    fn build(
-        target: Option<wgpu::SurfaceTarget<'static>>,
-    ) -> Result<(Gpu, Option<wgpu::Surface<'static>>)> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: if cfg!(windows) {
                 wgpu::Backends::DX12
@@ -37,14 +25,12 @@ impl Gpu {
             dx12_shader_compiler: wgpu::Dx12Compiler::Fxc,
             gles_minor_version: wgpu::Gles3MinorVersion::Automatic,
         });
-        let surface = target
-            .map(|t| instance.create_surface(t))
-            .transpose()
-            .context("creating the window surface")?;
+        // No surface needed to pick: on Direct3D 12 any adapter can present
+        // to any window.
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             force_fallback_adapter: false,
-            compatible_surface: surface.as_ref(),
+            compatible_surface: None,
         }))
         .context("no suitable GPU adapter")?;
         let (device, queue) = pollster::block_on(adapter.request_device(
@@ -56,14 +42,27 @@ impl Gpu {
             None,
         ))
         .context("requesting a GPU device")?;
-        Ok((
-            Gpu {
-                adapter,
-                device,
-                queue,
-            },
-            surface,
-        ))
+        Ok(Gpu {
+            instance,
+            adapter,
+            device,
+            queue,
+        })
+    }
+
+    /// A surface drawing into `target` (the desktop window).
+    pub fn surface(
+        &self,
+        target: impl Into<wgpu::SurfaceTarget<'static>>,
+    ) -> Result<wgpu::Surface<'static>> {
+        let surface = self
+            .instance
+            .create_surface(target)
+            .context("creating the window surface")?;
+        if !self.adapter.is_surface_supported(&surface) {
+            return Err(anyhow!("the GPU can't draw to this window"));
+        }
+        Ok(surface)
     }
 }
 
