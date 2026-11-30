@@ -48,6 +48,10 @@ poll_impl!(crate::quest_io::Alvr, hint);
 poll_impl!(crate::quest_io::SteamLink, hint);
 poll_impl!(crate::pico_io::PicoIo);
 poll_impl!(crate::etvr_io::EtvrIo);
+poll_impl!(crate::phone_io::IFacialMocapIo, hint);
+poll_impl!(crate::phone_io::LiveLinkIo, hint);
+poll_impl!(crate::phone_io::MeowFaceIo, hint);
+poll_impl!(crate::phone_io::VmcIo, hint);
 poll_impl!(crate::brokeneye_io::BrokenEyeIo);
 poll_impl!(crate::sranipal_io::SRanipal);
 poll_impl!(crate::vivestreaming_io::ViveStreaming);
@@ -117,6 +121,31 @@ impl More {
             v.push((
                 Source::Etvr,
                 Box::new(crate::etvr_io::EtvrIo::new(s.etvr_port)),
+            ));
+        }
+        // Phone and webcam sources (desktop testing without a headset).
+        if s.ifacialmocap {
+            v.push((
+                Source::IFacialMocap,
+                Box::new(crate::phone_io::IFacialMocapIo::new(s.ifacialmocap_port)),
+            ));
+        }
+        if s.live_link_face {
+            v.push((
+                Source::LiveLinkFace,
+                Box::new(crate::phone_io::LiveLinkIo::new(s.live_link_face_port)),
+            ));
+        }
+        if s.meowface {
+            v.push((
+                Source::MeowFace,
+                Box::new(crate::phone_io::MeowFaceIo::new(s.meowface_port)),
+            ));
+        }
+        if s.vmc {
+            v.push((
+                Source::Vmc,
+                Box::new(crate::phone_io::VmcIo::new(s.vmc_port)),
             ));
         }
         More { sources: v }

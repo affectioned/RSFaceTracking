@@ -13,7 +13,8 @@ VRCFaceTracking, in the RSOverlay family. Written in Rust.
 | | |
 |---|---|
 | ![Sources: Steam Frame, Babble, Bigscreen Beyond 2e](docs/store/dashboard-sources.png) | ![More headsets: Quest Pro, PICO, HTC, PS VR2, Pimax, Varjo, EyeTrackVR](docs/store/dashboard-sources-more.png) |
-| ![Settings: eye smoothing](docs/store/dashboard-settings.png) | ![About: updates, report a problem, logs](docs/store/dashboard-about-update.png) |
+| ![No headset needed: iPhone, Android, webcam](docs/store/dashboard-sources-phone.png) | ![Settings: eye smoothing](docs/store/dashboard-settings.png) |
+| ![About: updates, report a problem, logs](docs/store/dashboard-about-update.png) | |
 
 <sub>Everything at a glance: [overview.png](docs/store/overview.png). Real UI
 renders with demo values (`rsfacetracking --screenshot docs/store`, then
@@ -51,6 +52,17 @@ work unchanged:
 | Pimax Crystal / Crystal Super | BrokenEye (TCP 5555) | Pimax Play calibration, BrokenEye running |
 | Varjo Aero / XR-3 / XR-4 | your installed `VarjoLib.dll` | Varjo Base › Allow eye tracking |
 | EyeTrackVR (DIY) | its OSC (UDP 8889) | VRCFT v2 output to port 8889 |
+| Phone / webcam: iPhone iFacialMocap | UDP 49983 (LAN) | app: Settings › Destination IP address = this PC; open the tracking screen |
+| Phone / webcam: iPhone Live Link Face | UDP 11111 (LAN) | app: Settings › Live Link › Targets: add this PC; Capture Mode ARKit; tap LIVE |
+| Phone / webcam: Android MeowFace | UDP 12345 (LAN) | app: tap the top-left text, enter this PC's IP and port 12345 |
+| Phone / webcam: webcam through VMC (VSeeFace and others) | VMC / OSC (UDP 39539, this PC only) | the tracker's VMC sender to 127.0.0.1 port 39539, with ARKit "perfect sync" blendshapes |
+
+The Phone / webcam sources are for trying face tracking on a desktop
+VRChat avatar without a headset (a phone's or webcam's face tracking can't
+see your face under a headset). The phone apps send to this PC, so
+RSFaceTracking listens on your local network for them (iFacialMocap, Live
+Link Face, MeowFace); the VMC source listens on this PC only. Turn off the
+ones you don't use.
 
 Each headset's card on the Sources tab shows whether it's connected or
 what it's waiting for. Steam Frame, Beyond and PS VR2 are eye tracking
@@ -61,13 +73,29 @@ tests on recorded-format sample data, and should work.
 
 Quit VRCFaceTracking first: both listen on the same ports.
 
-Everything is in RSFaceTracking's tab in the SteamVR dashboard. Without
-SteamVR it keeps bridging in the background.
+## Starting it
+
+Double-click `rsfacetracking.exe`: its window opens, with everything
+(status, sources, settings, About). No SteamVR needed, so you can try face
+tracking on a desktop VRChat avatar from a webcam or phone tracker.
+
+With SteamVR running, the same menu is also RSFaceTracking's tab in the
+SteamVR dashboard. Window and tab are one app: a change in one shows in the
+other. SteamVR starts RSFaceTracking with itself (after the first run) and
+its window opens too.
+
+- Close the window: RSFaceTracking quits (tracking stops, settings are saved).
+- SteamVR quits: RSFaceTracking quits with it, if SteamVR ran while it was
+  open. Started without SteamVR ever running, it runs until you close the
+  window.
+- Double-click it again while it runs: the running copy's window comes to
+  the front. Never a second copy.
 
 ## Privacy and security
 
 - No telemetry. Tracking stays on your own PC and, for the Steam Frame,
-  your local network (the link to your headset). The only thing that
+  your local network (the link to your headset, or your phone's face
+  tracking app sending to this PC). The only thing that
   goes online is updating, and exactly this:
   - one anonymous HTTPS GET to
     `api.github.com/repos/rsvr-apps/RSFaceTracking/releases` at start
@@ -129,7 +157,7 @@ crates/
 ├── rsf-core/     tracking model, source formats (one module per headset), VRChat output rules
 ├── rsf-vrchat/   OSCQuery / mDNS, avatar discovery
 ├── rsf-openvr/   hand-rolled OpenVR bindings (shared with the RS family)
-└── rsf-app/      the bridge thread, the dashboard tab
+└── rsf-app/      the bridge thread, the desktop window, the dashboard tab
 ```
 
 ## License

@@ -5,12 +5,28 @@ use anyhow::{anyhow, Context, Result};
 use std::ffi::c_void;
 
 pub struct Gpu {
+    pub adapter: wgpu::Adapter,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
 }
 
 impl Gpu {
     pub fn new() -> Result<Gpu> {
+        Self::build(None).map(|(g, _)| g)
+    }
+
+    /// A device that can draw into `target` (the desktop window), and
+    /// that surface.
+    pub fn with_surface(
+        target: impl Into<wgpu::SurfaceTarget<'static>>,
+    ) -> Result<(Gpu, wgpu::Surface<'static>)> {
+        let (gpu, surface) = Self::build(Some(target.into()))?;
+        Ok((gpu, surface.context("no surface")?))
+    }
+
+    fn build(
+        target: Option<wgpu::SurfaceTarget<'static>>,
+    ) -> Result<(Gpu, Option<wgpu::Surface<'static>>)> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: if cfg!(windows) {
                 wgpu::Backends::DX12
@@ -21,29 +37,108 @@ impl Gpu {
             dx12_shader_compiler: wgpu::Dx12Compiler::Fxc,
             gles_minor_version: wgpu::Gles3MinorVersion::Automatic,
         });
+        let surface = target
+            .map(|t| instance.create_surface(t))
+            .transpose()
+            .context("creating the window surface")?;
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             force_fallback_adapter: false,
-            compatible_surface: None,
+            compatible_surface: surface.as_ref(),
         }))
         .context("no suitable GPU adapter")?;
         let (device, queue) = pollster::block_on(adapter.request_device(
             &wgpu::DeviceDescriptor {
-                label: Some("rsplayspace"),
+                label: Some("rsfacetracking"),
                 required_features: wgpu::Features::empty(),
                 required_limits: wgpu::Limits::default(),
             },
             None,
         ))
         .context("requesting a GPU device")?;
-        Ok(Gpu { device, queue })
+        Ok((
+            Gpu {
+                adapter,
+                device,
+                queue,
+            },
+            surface,
+        ))
+    }
+}
+
+/// Draws egui's output into any render target (the dashboard texture, a
+/// screenshot, the desktop window).
+pub struct Painter {
+    renderer: egui_wgpu::Renderer,
+}
+
+impl Painter {
+    pub fn new(gpu: &Gpu, format: wgpu::TextureFormat) -> Painter {
+        Painter {
+            renderer: egui_wgpu::Renderer::new(&gpu.device, format, None, 1),
+        }
+    }
+
+    /// Draw one finished egui frame into `view` (`size` pixels). Returns
+    /// how long egui wants until the next repaint (animations), if it does.
+    pub fn paint(
+        &mut self,
+        gpu: &Gpu,
+        ctx: &egui::Context,
+        out: egui::FullOutput,
+        view: &wgpu::TextureView,
+        size: [u32; 2],
+    ) -> Option<std::time::Duration> {
+        let clipped = ctx.tessellate(out.shapes, out.pixels_per_point);
+        let desc = egui_wgpu::ScreenDescriptor {
+            size_in_pixels: size,
+            pixels_per_point: out.pixels_per_point,
+        };
+        for (id, d) in &out.textures_delta.set {
+            self.renderer
+                .update_texture(&gpu.device, &gpu.queue, *id, d);
+        }
+        let mut enc = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("panel"),
+            });
+        self.renderer
+            .update_buffers(&gpu.device, &gpu.queue, &mut enc, &clipped, &desc);
+        {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("panel"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            self.renderer.render(&mut pass, &clipped, &desc);
+        }
+        for id in &out.textures_delta.free {
+            self.renderer.free_texture(id);
+        }
+        gpu.queue.submit(Some(enc.finish()));
+        out.viewport_output
+            .values()
+            .next()
+            .map(|v| v.repaint_delay)
+            .filter(|d| *d < std::time::Duration::from_secs(60))
     }
 }
 
 /// An egui page rendered into its own texture.
 pub struct Panel {
     pub ctx: egui::Context,
-    renderer: egui_wgpu::Renderer,
+    painter: Painter,
     pub tex: wgpu::Texture,
     pub view: wgpu::TextureView,
     pub size: [u32; 2],
@@ -88,7 +183,7 @@ impl Panel {
         crate::theme::install_style(&ctx);
         Ok(Panel {
             ctx,
-            renderer: egui_wgpu::Renderer::new(&gpu.device, format, None, 1),
+            painter: Painter::new(gpu, format),
             tex,
             view,
             size,
@@ -114,48 +209,8 @@ impl Panel {
     ) -> Option<std::time::Duration> {
         raw.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.points()));
         let out = self.ctx.run(raw, build);
-        let clipped = self.ctx.tessellate(out.shapes, out.pixels_per_point);
-        let desc = egui_wgpu::ScreenDescriptor {
-            size_in_pixels: self.size,
-            pixels_per_point: self.ppp,
-        };
-        for (id, d) in &out.textures_delta.set {
-            self.renderer
-                .update_texture(&gpu.device, &gpu.queue, *id, d);
-        }
-        let mut enc = gpu
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("panel"),
-            });
-        self.renderer
-            .update_buffers(&gpu.device, &gpu.queue, &mut enc, &clipped, &desc);
-        {
-            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("panel"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &self.view,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-            });
-            self.renderer.render(&mut pass, &clipped, &desc);
-        }
-        for id in &out.textures_delta.free {
-            self.renderer.free_texture(id);
-        }
-        gpu.queue.submit(Some(enc.finish()));
-        out.viewport_output
-            .values()
-            .next()
-            .map(|v| v.repaint_delay)
-            .filter(|d| *d < std::time::Duration::from_secs(60))
+        self.painter
+            .paint(gpu, &self.ctx, out, &self.view, self.size)
     }
 
     /// Read the texture back as RGBA8 (screenshots).

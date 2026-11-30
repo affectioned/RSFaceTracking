@@ -12,6 +12,7 @@ SHOTS = [
     ('dashboard-status', 'Status', 'your eyes and face, live · the tracker · what VRChat gets'),
     ('dashboard-sources', 'Sources', 'Steam Frame, Babble, Bigscreen Beyond 2e'),
     ('dashboard-sources-more', 'More headsets', 'Quest Pro, PICO, HTC, PS VR2, Pimax, Varjo, EyeTrackVR'),
+    ('dashboard-sources-phone', 'No headset needed', 'iPhone, Android or a webcam, to test avatars in desktop VRChat'),
     ('dashboard-settings', 'Settings', 'eye smoothing that keeps glances quick'),
     ('dashboard-about-update', 'About', 'updates from inside the app · report a problem · logs'),
 ]

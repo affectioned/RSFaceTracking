@@ -1,16 +1,17 @@
 //! SteamVR: our dashboard tab (drawn only while it's open), auto-launch
-//! with SteamVR, and quitting with it. The bridge runs on its own thread
-//! either way, and so does the update check (this loop only reads what
-//! it found).
+//! with SteamVR, and quitting with it. Runs on its own thread next to the
+//! desktop window; both draw and edit the same [`App`]. The bridge and the
+//! update check have threads of their own.
 
-use crate::engine::Shared;
+use crate::app::{lock, App};
+use crate::control::{Control, Ending, Wake};
 use crate::gpu::{Gpu, Panel};
 use crate::settings::Settings;
-use crate::ui::{Action, Page, View};
-use crate::update::{self, Updater};
+use crate::ui::Page;
 use anyhow::{Context, Result};
 use rsf_openvr::OpenVr;
 use std::path::Path;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tracing::{info, warn};
 
@@ -58,19 +59,92 @@ fn register(vr: &OpenVr, dir: &Path) {
     }
 }
 
-/// Run until SteamVR quits, or the user presses Restart now on an
-/// installed update (the new copy is already started then; an update
-/// installed in the background never restarts by itself). `restart` is
-/// called with new settings when the user changes what the bridge uses
-/// (it restarts on them). `updated`: this is a new version's first start.
-pub fn run(
-    settings_path: &Path,
-    mut s: Settings,
-    status: &Shared,
-    updater: &mut Updater,
-    updated: Option<&str>,
-    mut restart: impl FnMut(&Settings),
-) -> Result<()> {
+/// The SteamVR server's process: its presence is "SteamVR is running".
+const SERVER_EXE: &str = "vrserver.exe";
+
+/// OpenVR may be initialised only while SteamVR's server is running.
+pub fn should_try_openvr<'a>(processes: impl IntoIterator<Item = &'a str>) -> bool {
+    processes
+        .into_iter()
+        .any(|p| p.eq_ignore_ascii_case(SERVER_EXE))
+}
+
+/// Names (exe file names) of the running processes.
+#[cfg(windows)]
+fn running_process_names() -> Vec<String> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+    let mut out = Vec::new();
+    // SAFETY: a process snapshot we close; the entry is sized as required.
+    unsafe {
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return out;
+        };
+        let mut e = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut ok = Process32FirstW(snap, &mut e).is_ok();
+        while ok {
+            let n = e.szExeFile.iter().take_while(|c| **c != 0).copied();
+            out.push(String::from_utf16_lossy(&n.collect::<Vec<_>>()));
+            ok = Process32NextW(snap, &mut e).is_ok();
+        }
+        let _ = CloseHandle(snap);
+    }
+    out
+}
+
+#[cfg(not(windows))]
+fn running_process_names() -> Vec<String> {
+    Vec::new()
+}
+
+/// Look for SteamVR until it's there, serve the dashboard until it quits,
+/// then take the app along (it was connected: see
+/// [`crate::control::quits_on`]). Without SteamVR the app bridges on, and
+/// this keeps looking ("SteamVR starts later"). Ends early when the
+/// process is leaving.
+pub fn supervise(app: &Mutex<App>, ctl: &Control) {
+    let mut told = false;
+    while !ctl.should_quit() {
+        // Initialising OpenVR can itself start SteamVR: only ever do it
+        // when SteamVR is already up (a cheap process check, every few
+        // seconds). We never start it.
+        let result = if should_try_openvr(running_process_names().iter().map(String::as_str)) {
+            run(app, ctl)
+        } else {
+            Err(anyhow::anyhow!("SteamVR isn't running"))
+        };
+        match result {
+            Ok(()) => {
+                if ctl.quits_on(Ending::SteamVrQuit) {
+                    ctl.wake(Wake::Quit);
+                }
+                return;
+            }
+            Err(e) => {
+                if !told {
+                    info!("no SteamVR yet ({e:#}); bridging without the dashboard");
+                    told = true;
+                }
+                for _ in 0..30 {
+                    if ctl.should_quit() {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+        }
+    }
+}
+
+/// Run until SteamVR quits, or the process leaves (the user closed the
+/// window, or pressed Restart now on an installed update).
+fn run(app: &Mutex<App>, ctl: &Control) -> Result<()> {
     let vr = OpenVr::init().context("starting OpenVR")?;
     let system = vr.system().context("IVRSystem")?;
     let overlay = vr.overlay().context("IVROverlay")?;
@@ -97,6 +171,7 @@ pub fn run(
     let mut icon_ok = false;
     let mut icon_at = Instant::now();
 
+    ctl.steamvr_connected();
     let mut page = Page::default();
     let t0 = Instant::now();
     let mut dashboard_open = overlay.is_dashboard_visible();
@@ -104,8 +179,6 @@ pub fn run(
     // Laser wobble must not turn clicks into drags.
     let mut steady = crate::steady::Steady::default();
     let mut last_draw = Instant::now() - Duration::from_secs(1);
-    let mut updater_at = Instant::now() - Duration::from_secs(1);
-    let mut restart_for_update = false;
     loop {
         if !icon_ok && icon_tries < 30 && icon_at <= Instant::now() {
             icon_tries += 1;
@@ -135,77 +208,62 @@ pub fn run(
                 K::Enter => {}
             }
         }
-        // A few mutex reads: what the update thread found, if anything
-        // (and, with automatic installs, the request to install it).
-        if updater_at.elapsed() >= Duration::from_millis(250) {
-            updater_at = Instant::now();
-            updater.tick(&s.updates);
-        }
         let shown = dashboard_open && overlay.is_active_dashboard(dash);
         // Live eyes: redraw at ~30 Hz while shown, at once on input.
         if shown && (!pending.is_empty() || last_draw.elapsed() > Duration::from_millis(33)) {
             last_draw = Instant::now();
-            let st = status.lock().map(|g| g.clone()).unwrap_or_default();
             let raw = egui::RawInput {
                 time: Some(t0.elapsed().as_secs_f64()),
                 events: std::mem::take(&mut pending),
                 ..Default::default()
             };
-            let before = s.clone();
-            let mut acts = Vec::new();
-            panel.render(&gpu, raw, |ctx| {
-                acts = page.show(
-                    ctx,
-                    &mut s,
-                    &View {
-                        status: &st,
-                        update: &updater.state,
-                        updated,
-                    },
-                )
-            });
+            panel.render(&gpu, raw, |ctx| lock(app).frame(&mut page, ctx));
+            // "Restart now" (the new copy is started): the whole app leaves.
+            if lock(app).exit_requested {
+                ctl.wake(Wake::Quit);
+            }
             // SAFETY: the resource and queue belong to `panel`, alive here.
             unsafe {
                 if let Err(e) = overlay.set_texture_d3d12(dash, panel.raw.0, panel.raw.1) {
                     warn!("dashboard texture: {e}");
                 }
             }
-            if s != before {
-                if let Err(e) = s.save(settings_path) {
-                    warn!("saving settings: {e:#}");
-                }
-                // Update preferences alone leave the bridge running.
-                if s.bridge_differs(&before) {
-                    restart(&s);
-                }
-            }
-            for act in acts {
-                match act {
-                    Action::CheckUpdates => updater.check_now(),
-                    Action::InstallUpdate => updater.install(&s.updates),
-                    // The new copy waits for this one to exit (see main).
-                    Action::RestartForUpdate => match update::spawn_updated() {
-                        Ok(()) => restart_for_update = true,
-                        Err(e) => warn!("restarting on the new version: {e:#}"),
-                    },
-                    Action::OpenReleasePage(url) => {
-                        if !update::open_release_page(&url) {
-                            warn!("not a release page: {url}");
-                        }
-                    }
-                    Action::ReportProblem => update::open_issues(),
-                    Action::OpenLogs => update::open_logs_folder(),
-                }
-            }
         } else if !shown {
             pending.clear();
         }
-        if restart_for_update {
-            info!("restarting on the new version");
+        if ctl.should_quit() {
             break;
         }
         std::thread::sleep(Duration::from_millis(if shown { 11 } else { 50 }));
     }
     let _ = overlay.destroy(dash);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn openvr_is_only_tried_while_steamvr_is_running() {
+        assert!(!should_try_openvr([]));
+        assert!(!should_try_openvr([
+            "explorer.exe",
+            "vrmonitor.exe",
+            "steam.exe"
+        ]));
+        assert!(should_try_openvr(["explorer.exe", "vrserver.exe"]));
+        assert!(should_try_openvr(["VRServer.EXE"]), "case doesn't matter");
+        assert!(!should_try_openvr(["vrserver.exe.bak", "myvrserver.exe"]));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_process_list_has_our_own_test_process() {
+        let me = std::env::current_exe().unwrap();
+        let name = me.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(running_process_names()
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case(&name)));
+    }
 }

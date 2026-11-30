@@ -18,6 +18,10 @@ loads the copies already installed on your PC.
 | Vive Streaming input, HTC lip mapping | HTC's [ViveStreamingFaceTrackingModule](https://github.com/ViveSoftware/ViveStreamingFaceTrackingModule) | HTC's licence, below |
 | SRanipal input | behaviour matches VRCFaceTracking's SRanipal module (no licence: none of its code is used); lip and eye index orders from Khronos `openxr.h` | Apache-2.0 OR MIT (openxr.h) |
 | Varjo input | struct layouts from Varjo's public Native SDK headers; behaviour matches VRCFaceTracking's Varjo module (no licence: none of its code used) | — |
+| Phone / webcam inputs: ARKit mapping, iPhone Live Link, MeowFace | VRCFaceTracking's [ARKit compatibility table](https://github.com/VRCFaceTracking/docs) (docs, Apache-2.0) and [regzo2/VRCFaceTracking-MeowFace](https://github.com/regzo2/VRCFaceTracking-MeowFace) (JSON shape, eye and mouth maths ported) | Apache-2.0 ([text](VRCFaceTracking-LICENSE.txt)) |
+| iFacialMocap input | text protocol and handshake from iFacialMocap's [developer page](https://www.ifacialmocap.com/for-developer/) and [Menithal/UnityIFM](https://github.com/Menithal/UnityIFM) (no code copied); eye and openness behaviour follows VRCFaceTracking's iFacialMocap module (no licence: behaviour only) | Apache-2.0, © 2021 Matti 'Menithal' Lahtinen (UnityIFM) |
+| Live Link Face input | UDP packet layout (version 6) from Unreal Engine's Live Link listener as written down in [aelzeiny/Live-Link-Face-iPhone-App-Deserialization](https://github.com/aelzeiny/Live-Link-Face-iPhone-App-Deserialization) (no licence: format only, nothing copied); eye and openness behaviour follows [Dazbii/VRCFaceTracking-LiveLink](https://github.com/Dazbii/VRCFaceTracking-LiveLink) | Apache-2.0 (Dazbii module) |
+| Webcam input (VMC) | the [VMC protocol specification](https://protocol.vmc.info/english) (message layout, ports; no code) | MIT |
 | Babble / Bigscreen inputs | wire formats only; none of their code is used | — |
 
 ## HTC ViveStreamingFaceTrackingModule

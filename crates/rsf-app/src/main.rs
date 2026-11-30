@@ -1,21 +1,27 @@
 //! RSFaceTracking: eye and face tracking for VRChat. A small, private
 //! replacement for VRCFaceTracking, in the RS family.
 //!
-//! - no flags: bridge trackers to VRChat; with SteamVR running, also a
-//!   tab in the SteamVR dashboard (it starts and quits with SteamVR).
+//! - no flags: bridge trackers to VRChat, with a desktop window; with
+//!   SteamVR running, the same page is also a tab in the SteamVR dashboard.
+//!   Closing the window quits; so does SteamVR quitting, if it ran. A second
+//!   launch shows the running copy's window.
 //! - `--screenshot <dir>`: render the dashboard tabs to 1920 × 1080 PNGs.
 //! - `--after-update <pid>`: started by the updater; waits for the old
 //!   copy (`pid`) to exit first.
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod app;
 mod brokeneye_io;
+mod control;
+mod desktop;
 mod engine;
 mod etvr_io;
 mod face;
 mod gpu;
 mod memmap;
 mod more;
+mod phone_io;
 mod pico_io;
 mod psvr2_io;
 mod quest_io;
@@ -32,7 +38,6 @@ mod vr;
 use anyhow::{Context, Result};
 use settings::Settings;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 fn main() {
@@ -60,30 +65,6 @@ fn main() {
     }
 }
 
-/// The bridge thread, restartable with new settings.
-struct Running {
-    stop: Arc<AtomicBool>,
-    thread: Option<std::thread::JoinHandle<()>>,
-}
-
-impl Running {
-    fn start(s: &Settings, status: &engine::Shared) -> Running {
-        let stop = Arc::new(AtomicBool::new(false));
-        let thread = engine::spawn(s.clone(), status.clone(), stop.clone());
-        Running {
-            stop,
-            thread: Some(thread),
-        }
-    }
-
-    fn stop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
-    }
-}
-
 fn run(after_update: bool) -> Result<()> {
     // After an update the old copy may still be letting go of the lock
     // (it waited up to 15 s already): keep trying a little longer.
@@ -96,7 +77,9 @@ fn run(after_update: bool) -> Result<()> {
                 std::thread::sleep(std::time::Duration::from_millis(250));
             }
             None => {
-                tracing::info!("already running");
+                // Not a second bridge: ask the running copy to show itself.
+                let shown = !after_update && control::show_running_window();
+                tracing::info!("already running; asked it to show its window: {shown}");
                 return Ok(());
             }
         }
@@ -131,43 +114,99 @@ fn run(after_update: bool) -> Result<()> {
     if let Some(v) = &updated {
         tracing::info!("first start of {v}");
     }
-    let status: engine::Shared = Arc::new(Mutex::new(engine::Status::default()));
-    let mut bridge = Running::start(&s, &status);
-    // Update checks on their own thread, one for the whole run (not one
-    // per SteamVR session); GitHub builds only.
-    let mut updater = update::Updater::new(update::Mode::of_this_build());
-    // With SteamVR: the dashboard tab, until SteamVR quits. Without it:
-    // keep bridging (desktop VRChat, testing) and look for it again.
-    loop {
-        match vr::run(
-            &path,
-            s.clone(),
-            &status,
-            &mut updater,
-            updated.as_deref(),
-            |new| {
-                bridge.stop();
-                bridge = Running::start(new, &status);
-            },
-        ) {
-            Ok(()) => break,
-            Err(e) => {
-                tracing::info!("no SteamVR yet ({e:#}); bridging without the dashboard");
-                std::thread::sleep(std::time::Duration::from_secs(10));
-            }
-        }
+    // A second launch finds us through this event (made once we hold the
+    // single-instance lock).
+    let ctl = Arc::new(control::Control::new());
+    #[cfg(windows)]
+    match control::ShowSignal::create(control::SHOW_EVENT) {
+        Some(sig) => sig.forward_to(ctl.clone()),
+        None => tracing::warn!("no show-window event; a second launch can't reach this copy"),
     }
-    bridge.stop();
+    // One shared state; the update check has its own thread, and the
+    // bridge too.
+    let app = Arc::new(Mutex::new(app::App::new(
+        path,
+        s,
+        updated,
+        update::Updater::new(update::Mode::of_this_build()),
+        true,
+    )));
+    // Updates are looked at a few times a second, whichever view is open.
+    {
+        let app = app.clone();
+        let ctl = ctl.clone();
+        std::thread::Builder::new()
+            .name("housekeeping".into())
+            .spawn(move || {
+                while !ctl.should_quit() {
+                    app::lock(&app).tick();
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                }
+            })
+            .context("spawning the housekeeping thread")?;
+    }
+    // SteamVR: the dashboard tab while it's up, looked for until it is.
+    let vr_thread = {
+        let app = app.clone();
+        let ctl = ctl.clone();
+        std::thread::Builder::new()
+            .name("steamvr".into())
+            .spawn(move || vr::supervise(&app, &ctl))
+            .context("spawning the SteamVR thread")?
+    };
+    // The window, on this thread, until the app is done.
+    let r = desktop::run(app.clone(), ctl.clone(), true);
+    ctl.quit.store(true, std::sync::atomic::Ordering::Relaxed);
+    let _ = vr_thread.join();
+    app::lock(&app).shutdown();
     tracing::info!("clean exit");
-    Ok(())
+    r
 }
 
 /// `%APPDATA%\RSFaceTracking\rsfacetracking.log` (fresh each run) and stderr.
+/// Is a copy already holding the single-instance lock? (Looks only; the
+/// lock itself is taken in `run`.)
+#[cfg(windows)]
+fn another_copy_running() -> bool {
+    use windows::core::w;
+    use windows::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
+    // SAFETY: opens (and drops) a handle to a named mutex, if it exists.
+    unsafe {
+        match OpenMutexW(
+            SYNCHRONIZATION_SYNCHRONIZE,
+            false,
+            w!("Local\\RSFaceTracking.single-instance"),
+        ) {
+            Ok(h) => {
+                let _ = windows::Win32::Foundation::CloseHandle(h);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn another_copy_running() -> bool {
+    false
+}
+
 fn init_logging() {
     use tracing_subscriber::{fmt, prelude::*, EnvFilter};
     let dir = Settings::dir();
     let _ = std::fs::create_dir_all(&dir);
-    let file = std::fs::File::create(dir.join("rsfacetracking.log")).ok();
+    // A second launch (it only asks the running copy to show its window)
+    // appends instead of wiping the running copy's log.
+    let path = dir.join("rsfacetracking.log");
+    let file = if another_copy_running() {
+        std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(&path)
+            .ok()
+    } else {
+        std::fs::File::create(&path).ok()
+    };
     let filter = EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| EnvFilter::new("info,wgpu_core=warn,wgpu_hal=warn,naga=warn"));
     let reg = tracing_subscriber::registry()
@@ -286,6 +325,13 @@ fn screenshots(dir: &Path) -> Result<()> {
             ui::Tab::Sources,
             "dashboard-sources-more",
             Some(420.0),
+            &up_to_date,
+            None,
+        ),
+        (
+            ui::Tab::Sources,
+            "dashboard-sources-phone",
+            Some(1180.0),
             &up_to_date,
             None,
         ),

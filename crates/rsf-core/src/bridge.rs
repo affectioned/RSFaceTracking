@@ -37,6 +37,14 @@ pub enum Source {
     Varjo,
     /// EyeTrackVR (DIY) OSC.
     Etvr,
+    /// iPhone / Android iFacialMocap (desktop testing, no headset).
+    IFacialMocap,
+    /// iPhone Epic Live Link Face (desktop testing, no headset).
+    LiveLinkFace,
+    /// Android MeowFace (desktop testing, no headset).
+    MeowFace,
+    /// Webcam (or any VMC sender, e.g. VSeeFace) over the VMC protocol.
+    Vmc,
 }
 
 impl Source {
@@ -55,6 +63,10 @@ impl Source {
             Source::BrokenEye => "BrokenEye",
             Source::Varjo => "Varjo",
             Source::Etvr => "EyeTrackVR",
+            Source::IFacialMocap => "iFacialMocap (iPhone)",
+            Source::LiveLinkFace => "Live Link Face (iPhone)",
+            Source::MeowFace => "MeowFace (Android)",
+            Source::Vmc => "Webcam (VMC)",
         }
     }
 }

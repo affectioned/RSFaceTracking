@@ -610,6 +610,27 @@ fn sources_page(ui: &mut egui::Ui, s: &mut Settings, st: &Status) {
             note(ui, "Send its VRCFT v2 OSC output to port 8889 (not straight to VRChat).");
         });
     });
+    // No headset needed: test an avatar's face in desktop VRChat.
+    ui.columns(2, |c| {
+        card(&mut c[0], icons::PHONE, "iPhone", |ui| {
+            let r = ui.checkbox(&mut s.sources.ifacialmocap, "iFacialMocap");
+            track(ui, "iFacialMocap", r);
+            state(ui, Source::IFacialMocap);
+            let r = ui.checkbox(&mut s.sources.live_link_face, "Live Link Face");
+            track(ui, "Live Link Face", r);
+            state(ui, Source::LiveLinkFace);
+            note(ui, "Same Wi-Fi as this PC. iFacialMocap: Settings › Destination IP address › this PC. Live Link Face: Settings › Live Link › add this PC, ARKit mode, tap LIVE.");
+        });
+        card(&mut c[1], icons::CAMERA, "Android and webcam", |ui| {
+            let r = ui.checkbox(&mut s.sources.meowface, "MeowFace (Android)");
+            track(ui, "MeowFace", r);
+            state(ui, Source::MeowFace);
+            let r = ui.checkbox(&mut s.sources.vmc, "Webcam: VSeeFace and other VMC apps");
+            track(ui, "VMC", r);
+            state(ui, Source::Vmc);
+            note(ui, "MeowFace: enter this PC's IP in the app. Webcam: send VMC with ARKit perfect-sync blendshapes to 127.0.0.1, port 39539.");
+        });
+    });
 }
 
 // ── About: version, updates, release notes, help ──────────────────────

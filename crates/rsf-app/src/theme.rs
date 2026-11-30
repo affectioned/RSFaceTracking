@@ -149,6 +149,8 @@ pub(crate) mod icons {
     svg_icon!(UPDATE, "update.svg");
     svg_icon!(NOTES, "notes.svg");
     svg_icon!(HELP, "help.svg");
+    svg_icon!(PHONE, "device-mobile.svg");
+    svg_icon!(CAMERA, "camera.svg");
 }
 
 /// Raster at the VR pixel density so icons stay crisp (egui rasterises

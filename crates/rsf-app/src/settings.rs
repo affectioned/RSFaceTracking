@@ -42,6 +42,19 @@ pub struct Sources {
     /// EyeTrackVR OSC.
     pub etvr: bool,
     pub etvr_port: u16,
+    /// iPhone iFacialMocap (UDP 49983, listens on the LAN: the phone
+    /// sends to this PC).
+    pub ifacialmocap: bool,
+    pub ifacialmocap_port: u16,
+    /// iPhone Live Link Face (UDP 11111, listens on the LAN).
+    pub live_link_face: bool,
+    pub live_link_face_port: u16,
+    /// Android MeowFace (UDP 12345, listens on the LAN).
+    pub meowface: bool,
+    pub meowface_port: u16,
+    /// Webcam / any VMC sender, e.g. VSeeFace (UDP 39539, this PC only).
+    pub vmc: bool,
+    pub vmc_port: u16,
 }
 
 impl Default for Sources {
@@ -67,6 +80,14 @@ impl Default for Sources {
             varjo_dll: String::new(),
             etvr: true,
             etvr_port: rsf_core::etvr::PORT,
+            ifacialmocap: true,
+            ifacialmocap_port: rsf_core::ifacialmocap::PORT,
+            live_link_face: true,
+            live_link_face_port: rsf_core::livelink::PORT,
+            meowface: true,
+            meowface_port: rsf_core::meowface::PORT,
+            vmc: true,
+            vmc_port: rsf_core::vmc::PORT,
         }
     }
 }
@@ -236,6 +257,29 @@ mod tests {
         assert!(partial.updates.check && partial.updates.auto_install);
         assert_eq!(partial.updates.revision, UPDATES_REVISION);
         assert!(partial.updates.skipped.is_empty());
+    }
+
+    #[test]
+    fn phone_and_webcam_sources_default_on_with_their_ports() {
+        let s = Sources::default();
+        assert!(s.ifacialmocap && s.live_link_face && s.meowface && s.vmc);
+        assert_eq!(
+            (
+                s.ifacialmocap_port,
+                s.live_link_face_port,
+                s.meowface_port,
+                s.vmc_port
+            ),
+            (49983, 11111, 12345, 39539)
+        );
+        // Settings files from before these sources get the defaults.
+        let old: Settings = toml::from_str(
+            "[sources]
+etvr = false
+",
+        )
+        .unwrap();
+        assert!(old.sources.ifacialmocap && old.sources.vmc_port == 39539);
     }
 
     #[test]
