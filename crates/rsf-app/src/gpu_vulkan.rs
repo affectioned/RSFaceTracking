@@ -40,6 +40,7 @@ const STEAMVR_INSTANCE: &[&str] = &[
     "VK_KHR_external_memory_capabilities",
     "VK_KHR_external_semaphore_capabilities",
     "VK_KHR_external_fence_capabilities",
+    "VK_KHR_get_physical_device_properties2",
 ];
 
 /// Device extensions enabled when offered: `(name, needs)`. One is only
@@ -61,6 +62,10 @@ const STEAMVR_DEVICE: &[(&str, Option<&str>)] = &[
         "VK_KHR_dedicated_allocation",
         Some("VK_KHR_get_memory_requirements2"),
     ),
+    // Asked for by the Steam Frame's SteamVR (2026-12-01); without them
+    // it refused the dashboard tab.
+    ("VK_KHR_timeline_semaphore", None),
+    ("VK_KHR_image_format_list", None),
 ];
 
 /// Leak a name so it can live as the `&'static CStr` wgpu-hal wants (a few
@@ -423,6 +428,40 @@ pub fn image_for_steamvr(
         height: size[1],
         format: vk::Format::B8G8R8A8_UNORM.as_raw() as u32,
     })
+}
+
+#[cfg(test)]
+mod frame_requirements {
+    /// What a Steam Frame's own SteamVR asked for (2026-12-01 log): all of
+    /// it must be in the lists we enable before SteamVR connects.
+    #[test]
+    fn covers_what_the_steam_frame_asks_for() {
+        let device = [
+            "VK_KHR_external_memory",
+            "VK_KHR_external_semaphore",
+            "VK_KHR_timeline_semaphore",
+            "VK_KHR_dedicated_allocation",
+            "VK_KHR_get_memory_requirements2",
+            "VK_KHR_external_memory_fd",
+            "VK_KHR_external_semaphore_fd",
+            "VK_KHR_image_format_list",
+        ];
+        for d in device {
+            assert!(
+                super::STEAMVR_DEVICE.iter().any(|(n, _)| *n == d),
+                "device {d}"
+            );
+        }
+        // VK_KHR_surface comes from wgpu itself.
+        for i in [
+            "VK_KHR_external_memory_capabilities",
+            "VK_KHR_get_physical_device_properties2",
+            "VK_KHR_external_fence_capabilities",
+            "VK_KHR_external_semaphore_capabilities",
+        ] {
+            assert!(super::STEAMVR_INSTANCE.contains(&i), "instance {i}");
+        }
+    }
 }
 
 #[cfg(test)]
