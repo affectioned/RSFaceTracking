@@ -177,6 +177,51 @@ pub(crate) fn card(
     title: &str,
     body: impl FnOnce(&mut egui::Ui),
 ) {
+    card_header(ui, |ui| ui.add(icon(src, 18.0, FG_MUTED)), title, body);
+}
+
+/// A card headed by SteamVR's own icon for a headset (drawn un-tinted: the
+/// status icons are made for dark UIs), or `fallback` without SteamVR.
+pub(crate) fn device_card(
+    ui: &mut egui::Ui,
+    device: crate::steamvr_icons::Device,
+    fallback: egui::ImageSource<'static>,
+    title: &str,
+    body: impl FnOnce(&mut egui::Ui),
+) {
+    let tex = crate::steamvr_icons::texture(ui.ctx(), device);
+    card_header(
+        ui,
+        |ui| match &tex {
+            Some(t) => {
+                // A 26 × 18 slot so titles line up whatever the aspect.
+                let (rect, resp) =
+                    ui.allocate_exact_size(egui::vec2(26.0, 18.0), egui::Sense::hover());
+                let s = t.size_vec2();
+                let k = (rect.width() / s.x).min(rect.height() / s.y);
+                let r = egui::Rect::from_center_size(rect.center(), s * k);
+                egui::Image::new(egui::load::SizedTexture::new(t.id(), s)).paint_at(ui, r);
+                resp
+            }
+            None => {
+                // Same 26-wide slot, so titles line up with the rest.
+                ui.add_space(4.0);
+                let r = ui.add(icon(fallback, 18.0, FG_MUTED));
+                ui.add_space(4.0);
+                r
+            }
+        },
+        title,
+        body,
+    );
+}
+
+fn card_header(
+    ui: &mut egui::Ui,
+    head: impl FnOnce(&mut egui::Ui) -> egui::Response,
+    title: &str,
+    body: impl FnOnce(&mut egui::Ui),
+) {
     egui::Frame::none()
         .fill(BG_CARD)
         .stroke(egui::Stroke::new(1.0_f32, STROKE_CARD))
@@ -185,7 +230,7 @@ pub(crate) fn card(
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.add(icon(src, 18.0, FG_MUTED));
+                head(ui);
                 ui.add_space(6.0);
                 ui.label(
                     RichText::new(title)

@@ -29,6 +29,7 @@ mod quest_io;
 mod settings;
 mod sranipal_io;
 mod steady;
+mod steamvr_icons;
 mod theme;
 mod ui;
 mod update;

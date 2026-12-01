@@ -4,6 +4,7 @@
 
 use crate::engine::Status;
 use crate::settings::Settings;
+use crate::steamvr_icons::Device;
 use crate::theme::*;
 use crate::update::{self, Install, Mode, Release};
 use egui::{Color32, RichText};
@@ -516,7 +517,7 @@ fn settings_page(ui: &mut egui::Ui, s: &mut Settings) {
 fn sources_page(ui: &mut egui::Ui, s: &mut Settings, st: &Status) {
     let live = |src: Source| st.source == Some(src);
     ui.columns(2, |c| {
-        card(&mut c[0], icons::FRAME, "Steam Frame", |ui| {
+        device_card(&mut c[0], Device::SteamFrame, icons::FRAME, "Steam Frame", |ui| {
             let r = ui.checkbox(&mut s.sources.frame, "Babble eye tracking (Babble Frame Runtime)");
             track(ui, "Frame", r);
             note(ui, "Babble's default VRCFaceTracking output connects here by itself. Quit VRCFaceTracking first: both can't listen at once.");
@@ -533,7 +534,7 @@ fn sources_page(ui: &mut egui::Ui, s: &mut Settings, st: &Status) {
             });
             note(ui, "Desktop Baballonia, or the Frame's \"Babble OSC\" output.");
         });
-        card(&mut c[1], icons::HEADSET, "Bigscreen Beyond 2e", |ui| {
+        device_card(&mut c[1], Device::Beyond, icons::HEADSET, "Bigscreen Beyond 2e", |ui| {
             if !cfg!(windows) {
                 return windows_only(ui, "Bigscreen's eye-tracking app is Windows software and hands its data over through Windows shared memory.");
             }
@@ -568,7 +569,7 @@ fn sources_page(ui: &mut egui::Ui, s: &mut Settings, st: &Status) {
         });
     };
     ui.columns(2, |c| {
-        card(&mut c[0], icons::HEADSET, "Meta Quest Pro", |ui| {
+        device_card(&mut c[0], Device::Quest, icons::HEADSET, "Meta Quest Pro", |ui| {
             if cfg!(windows) {
                 let r = ui.checkbox(&mut s.sources.virtual_desktop, "Virtual Desktop");
                 track(ui, "Virtual Desktop", r);
@@ -588,7 +589,7 @@ fn sources_page(ui: &mut egui::Ui, s: &mut Settings, st: &Status) {
                 note(ui, "ALVR: face tracking sink VRCFaceTracking. Steam Link: OSC on, share eye and face data, port 9015.");
             }
         });
-        card(&mut c[0], icons::HEADSET, "HTC Vive", |ui| {
+        device_card(&mut c[0], Device::ViveFocus, icons::HEADSET, "HTC Vive", |ui| {
             if !cfg!(windows) {
                 return windows_only(ui, "These use HTC's own Windows DLLs (SRanipal, Vive Streaming) from your SRanipal / VIVE Hub install.");
             }
@@ -612,7 +613,7 @@ fn sources_page(ui: &mut egui::Ui, s: &mut Settings, st: &Status) {
                 note(ui, "BrokenEye is Windows software: this connects to its API on 127.0.0.1:5555, so it only finds it when something serves that here (for example BrokenEye under Wine / Proton).");
             }
         });
-        card(&mut c[1], icons::HEADSET, "PICO 4 Pro / Enterprise", |ui| {
+        device_card(&mut c[1], Device::Pico, icons::HEADSET, "PICO 4 Pro / Enterprise", |ui| {
             let r = ui.checkbox(&mut s.sources.pico, "PICO Connect / Streaming Assistant");
             track(ui, "PICO", r);
             state(ui, Source::Pico);

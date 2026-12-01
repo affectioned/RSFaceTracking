@@ -197,10 +197,15 @@ fn runtime_dll(root: &std::path::Path) -> std::path::PathBuf {
 }
 
 /// Pull the `"runtime": [ ... ]` string array out of the vrpath JSON.
+fn parse_runtime_paths(json: &str) -> Vec<std::path::PathBuf> {
+    parse_path_array(json, "runtime")
+}
+
+/// Pull one `"key": [ ... ]` string array out of the vrpath JSON.
 /// Hand-rolled to avoid a serde_json dependency for one array; handles
 /// the `\` escaping Windows paths carry.
-fn parse_runtime_paths(json: &str) -> Vec<std::path::PathBuf> {
-    let Some(k) = json.find("\"runtime\"") else {
+fn parse_path_array(json: &str, key: &str) -> Vec<std::path::PathBuf> {
+    let Some(k) = json.find(&format!("\"{key}\"")) else {
         return Vec::new();
     };
     let rest = &json[k..];
@@ -216,6 +221,22 @@ fn parse_runtime_paths(json: &str) -> Vec<std::path::PathBuf> {
         .step_by(2)
         .map(|s| std::path::PathBuf::from(s.replace("\\\\", "\\").replace(r"\/", "/")))
         .collect()
+}
+
+/// SteamVR's install folders from its own path registry: the runtime
+/// roots (they hold `drivers/`) and the external driver folders other
+/// vendors registered. Both empty when SteamVR was never installed.
+pub fn steamvr_dirs() -> (Vec<std::path::PathBuf>, Vec<std::path::PathBuf>) {
+    let mut runtime = Vec::new();
+    let mut external = Vec::new();
+    for t in vrpath_files()
+        .into_iter()
+        .filter_map(|f| std::fs::read_to_string(f).ok())
+    {
+        runtime.extend(parse_path_array(&t, "runtime"));
+        external.extend(parse_path_array(&t, "external_drivers"));
+    }
+    (runtime, external)
 }
 
 /// Safe RAII handle to the OpenVR runtime. Shuts down on drop.
