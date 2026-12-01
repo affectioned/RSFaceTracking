@@ -185,7 +185,15 @@ fn runtime_dll(root: &std::path::Path) -> std::path::PathBuf {
     #[cfg(windows)]
     return root.join("bin").join("win64").join("openvr_api.dll");
     #[cfg(not(windows))]
-    return root.join("bin").join("linux64").join("libopenvr_api.so");
+    {
+        // SteamVR's per-platform folder: linuxarm64 on ARM (the Steam Frame).
+        let platform = if cfg!(target_arch = "aarch64") {
+            "linuxarm64"
+        } else {
+            "linux64"
+        };
+        root.join("bin").join(platform).join("libopenvr_api.so")
+    }
 }
 
 /// Pull the `"runtime": [ ... ]` string array out of the vrpath JSON.
