@@ -547,15 +547,13 @@ fn sources_page(ui: &mut egui::Ui, s: &mut Settings, st: &Status) {
         });
     });
     // More headsets: one card per family.
+    // Shown right under the source's own checkbox, so it doesn't repeat
+    // the source's name (tester: the card read as duplicated).
     let state = |ui: &mut egui::Ui, src: Source| {
         if live(src) {
-            ui.label(RichText::new(format!("Connected: {}", src.label())).color(ACCENT));
+            ui.label(RichText::new("Connected").color(ACCENT));
         } else if let Some((_, n)) = st.notes.iter().find(|(s, _)| *s == src) {
-            ui.label(
-                RichText::new(format!("{}: {n}", src.label()))
-                    .size(SIZE_CAPTION)
-                    .color(FG_MUTED),
-            );
+            ui.label(RichText::new(n).size(SIZE_CAPTION).color(FG_MUTED));
         }
     };
     let path_row = |ui: &mut egui::Ui, label: &str, v: &mut String| {
@@ -583,11 +581,6 @@ fn sources_page(ui: &mut egui::Ui, s: &mut Settings, st: &Status) {
             let r = ui.checkbox(&mut s.sources.steam_link, "Steam Link");
             track(ui, "Steam Link", r);
             state(ui, Source::SteamLink);
-            if cfg!(windows) {
-                note(ui, "Virtual Desktop: Streaming › Forward tracking data to PC. ALVR: face tracking sink VRCFaceTracking. Steam Link: OSC on, share eye and face data, port 9015.");
-            } else {
-                note(ui, "ALVR: face tracking sink VRCFaceTracking. Steam Link: OSC on, share eye and face data, port 9015.");
-            }
         });
         device_card(&mut c[0], Device::ViveFocus, icons::HEADSET, "HTC Vive", |ui| {
             if !cfg!(windows) {
