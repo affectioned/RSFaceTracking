@@ -192,10 +192,15 @@ SteamVR from then on.
 
 ## Linux (untested, testers wanted)
 
-RSFaceTracking is being ported to desktop Linux (x86_64) with SteamVR. It
-builds and passes its tests in CI, but nobody has run it against a real
-SteamVR on Linux yet, so expect rough edges and please report what you
-find.
+RSFaceTracking runs on desktop Linux (x86_64) with SteamVR. It builds and
+passes its tests in CI and was tried on a Steam Frame's own SteamVR (it
+connects, registers and shows its dashboard tab), but nobody has used it
+on a Linux PC with a headset yet, so please report what you find.
+
+**Not on the Steam Frame itself.** Run RSFaceTracking on the PC that runs
+VRChat, not natively on the headset: VRChat doesn't run on the Frame, and
+Babble's runtime on the Frame already sends your eyes to the PC (the Steam
+Frame link). There's no ARM build for that reason.
 
 **Which sources work**
 
