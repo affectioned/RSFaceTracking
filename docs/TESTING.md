@@ -37,6 +37,22 @@ cargo clippy --workspace --all-targets -- -D warnings
 | **Updates, live** | `update::live::live_check_reaches_github` (ignored) | One real request to GitHub's releases API; prints what it would offer. Fails with HTTP 404 while the repository is private. |
 | **Images** | `rsfacetracking --screenshot DIR` | The dashboard tabs at 1920 × 1080 with demo values, plus About up to date (`dashboard-about.png`), with an update downloading (`dashboard-about-update.png`), installed and waiting for the next start (`dashboard-about-installed.png`), and a new version's first start (`dashboard-status-updated.png`, `dashboard-about-updated.png`). Set `RSF_NOTES` to a release's notes when building to see What's new filled in. |
 
+## Linux
+
+Linux can't be run from the Windows dev machine; CI's `linux` job builds,
+tests and clippies it (with Mesa's software Vulkan driver, so the GPU
+tests run too), and the Windows machine checks it compiles with
+`cargo clippy --workspace --all-targets --target x86_64-unknown-linux-gnu`
+(needs a Linux C compiler for `ring`, e.g. `zig cc`). What runs on the
+runner, beyond the shared tests: the Linux updater against a fake server
+and a throwaway binary (ELF check, write-then-rename swap, leftover
+sweep), the restarted copy waiting on `/proc/<pid>`, the second launch
+knocking on a real Unix socket (stale socket replaced, window woken),
+`$XDG_RUNTIME_DIR` / `$XDG_CONFIG_HOME` handling, the vrmanifest naming
+`binary_path_linux` only, SteamVR's `vrserver` process found in `/proc`,
+VRChat's Proton prefix and Steam library paths, the Vulkan extension and
+GPU choice (pure functions), and the window-less wait.
+
 ## Rules for new work
 
 - Every feature or fix comes with a way to verify it here: a unit /
@@ -56,6 +72,12 @@ cargo clippy --workspace --all-targets -- -D warnings
   bones with a webcam.
 
 - **Desktop window, by hand:** the window opening, minimizing (idle), closing, and a second launch focusing it; with SteamVR: the window and the dashboard tab showing the same changes, and SteamVR quitting taking the app along.
+
+- **Linux, on real hardware:** the Vulkan device on AMD / NVIDIA / Intel,
+  the window on X11 and Wayland, the dashboard tab (SteamVR's required
+  extensions are logged), the laser input, auto-launch with SteamVR and
+  quitting with it, a second launch raising the window, the updater, and
+  the network sources on a real LAN.
 
 - **Steam Frame link:** the exact field set Babble Frame Runtime expects in
   `offer` / `pong` is from its wire format description; a real headset

@@ -92,6 +92,8 @@ fn run(settings: Settings, status: Shared, stop: Arc<AtomicBool>) {
     });
     let config_dir = rsf_vrchat::config_dir();
     let mut beyond = crate::memmap::Beyond::default();
+    // Bigscreen's client only exists (and shares memory) on Windows.
+    let beyond_on = cfg!(windows) && settings.sources.beyond;
     let mut more = crate::more::More::new(&settings.sources);
     let mut face_at: Option<f64> = None;
     let mut last_notes = Instant::now() - Duration::from_secs(10);
@@ -119,7 +121,7 @@ fn run(settings: Settings, status: Shared, stop: Arc<AtomicBool>) {
         "bridge running: Frame link {}, Babble OSC {}, Beyond {}",
         frame_sock.is_some(),
         babble_sock.is_some(),
-        settings.sources.beyond
+        beyond_on
     );
 
     while !stop.load(Ordering::Relaxed) {
@@ -159,7 +161,7 @@ fn run(settings: Settings, status: Shared, stop: Arc<AtomicBool>) {
         }
 
         // ── Bigscreen Beyond 2e (shared memory).
-        if settings.sources.beyond {
+        if beyond_on {
             if let Some(block) = beyond.read(now) {
                 if rsf_core::beyond::apply(&mut bridge.tracking, &block) {
                     bridge.eyes_from(Source::Beyond, now);

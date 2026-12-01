@@ -23,6 +23,7 @@ loads the copies already installed on your PC.
 | Live Link Face input | UDP packet layout (version 6) from Unreal Engine's Live Link listener as written down in [aelzeiny/Live-Link-Face-iPhone-App-Deserialization](https://github.com/aelzeiny/Live-Link-Face-iPhone-App-Deserialization) (no licence: format only, nothing copied); eye and openness behaviour follows [Dazbii/VRCFaceTracking-LiveLink](https://github.com/Dazbii/VRCFaceTracking-LiveLink) | Apache-2.0 (Dazbii module) |
 | Webcam input (VMC) | the [VMC protocol specification](https://protocol.vmc.info/english) (message layout, ports; no code) | MIT |
 | Babble / Bigscreen inputs | wire formats only; none of their code is used | — |
+| OpenVR client library (`libopenvr_api.so`, Linux tarball only; Windows loads SteamVR's own copy) | [ValveSoftware/openvr](https://github.com/ValveSoftware/openvr), v2.5.1, shipped unmodified with its `LICENSE-OPENVR` | BSD-3-Clause, © Valve Corporation |
 
 ## HTC ViveStreamingFaceTrackingModule
 

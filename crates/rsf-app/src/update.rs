@@ -1,7 +1,8 @@
 //! Updates (GitHub builds): asks GitHub Releases whether a newer
 //! RSFaceTracking exists and, with "Install updates automatically" on (the
-//! default), downloads the new exe, checks its SHA-256 against the
-//! release's checksum file and swaps it in, all in the background. The new
+//! default), downloads the new exe (Linux: the bare binary), checks its
+//! SHA-256 against the release's checksum file and swaps it in, all in
+//! the background. The new
 //! version starts the next time SteamVR starts RSFaceTracking (or on
 //! "Restart now"): it never restarts by itself, which would drop tracking
 //! mid-session. With automatic installs off it only offers the update.
@@ -40,6 +41,39 @@ pub const ISSUES_URL: &str = "https://github.com/rsvr-apps/RSFaceTracking/issues
 /// Builds from before the move ask the old address, which GitHub
 /// redirects; the releases it returns live under rsvr-apps.
 pub const OWNERS: [&str; 2] = ["affectioned", "rsvr-apps"];
+
+/// The platforms a release carries a bare program for. Asset names end in
+/// `-windows-x64.exe` / `-linux-x64` (each with a `.sha256` next to it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Os {
+    Windows,
+    Linux,
+}
+
+/// What this build runs on (and so which release asset it updates from).
+pub const THIS_OS: Os = if cfg!(windows) {
+    Os::Windows
+} else {
+    Os::Linux
+};
+
+impl Os {
+    /// Suffix of the bare program's asset name.
+    pub fn program_suffix(self) -> &'static str {
+        match self {
+            Os::Windows => "-windows-x64.exe",
+            Os::Linux => "-linux-x64",
+        }
+    }
+
+    /// Does `bytes` look like a program of this OS (PE / ELF header)?
+    pub fn is_program(self, bytes: &[u8]) -> bool {
+        match self {
+            Os::Windows => bytes.starts_with(b"MZ"),
+            Os::Linux => bytes.starts_with(b"\x7fELF"),
+        }
+    }
+}
 
 fn repo_name() -> &'static str {
     REPO.rsplit('/').next().unwrap_or(REPO)
@@ -149,8 +183,9 @@ pub struct Release {
     pub prerelease: bool,
     /// Release notes (Markdown), shown as "What's new".
     pub notes: String,
-    /// The bare exe + its `.sha256` (every release the workflow makes).
-    /// `None`: this release can only be fetched from its page.
+    /// The bare program for this OS + its `.sha256` (every release the
+    /// workflow makes). `None`: this release can only be fetched from its
+    /// page.
     pub exe_url: Option<String>,
     pub sha_url: Option<String>,
 }
@@ -222,6 +257,11 @@ impl Ord for Version {
 /// `prereleases` is on. Release pages that fail [`is_release_page`] are
 /// rejected, and so are downloads that fail [`is_download`].
 pub fn newest_from_json(json: &str, current: &str, prereleases: bool) -> Option<Release> {
+    newest_for(THIS_OS, json, current, prereleases)
+}
+
+/// [`newest_from_json`] picking the assets of `os`.
+pub fn newest_for(os: Os, json: &str, current: &str, prereleases: bool) -> Option<Release> {
     let list: serde_json::Value = serde_json::from_str(json).ok()?;
     let current = Version::parse(current)?;
     let text =
@@ -247,7 +287,8 @@ pub fn newest_from_json(json: &str, current: &str, prereleases: bool) -> Option<
                     (name.ends_with(suffix) && is_download(&url)).then_some(url)
                 })
             };
-            let (exe_url, sha_url) = (asset("-windows-x64.exe"), asset("-windows-x64.exe.sha256"));
+            let exe_name = os.program_suffix();
+            let (exe_url, sha_url) = (asset(exe_name), asset(&format!("{exe_name}.sha256")));
             let both = exe_url.is_some() && sha_url.is_some();
             Release {
                 tag: text(r, "tag_name").unwrap_or_default(),
@@ -309,7 +350,10 @@ pub fn download_via(
     let bytes = get(exe_url, MAX_EXE, progress)?;
     let got = sha256(&bytes)?;
     anyhow::ensure!(got == want, "download is damaged (checksum mismatch)");
-    anyhow::ensure!(bytes.starts_with(b"MZ"), "download isn't a Windows program");
+    anyhow::ensure!(
+        THIS_OS.is_program(&bytes),
+        "download isn't a program for this system"
+    );
     Ok(bytes)
 }
 
@@ -325,14 +369,40 @@ fn parse_sha256(text: &str) -> Option<[u8; 32]> {
     Some(out)
 }
 
+/// The running program's path. Linux appends " (deleted)" to it once an
+/// update has replaced the file, which isn't a path anyone can start.
+pub fn current_exe() -> std::io::Result<std::path::PathBuf> {
+    let exe = std::env::current_exe()?;
+    Ok(strip_deleted(exe))
+}
+
+fn strip_deleted(exe: std::path::PathBuf) -> std::path::PathBuf {
+    match exe.to_str().and_then(|s| s.strip_suffix(" (deleted)")) {
+        Some(s) => std::path::PathBuf::from(s),
+        None => exe,
+    }
+}
+
+/// Where the new program is written before it replaces the running one:
+/// next to it (a rename needs the same filesystem).
+fn staging_path(exe: &std::path::Path) -> std::path::PathBuf {
+    let mut name = exe.file_name().unwrap_or_default().to_os_string();
+    name.push(".new");
+    exe.with_file_name(name)
+}
+
 /// Swap the running exe for `bytes`: the current one is renamed to
 /// `rsfacetracking.old.exe` (Windows allows renaming a running exe) and the
 /// new one written in its place. On any failure the original is put back.
+/// Linux: the new program is written next to it, made executable and
+/// renamed over the running one (Linux lets a running program's file be
+/// replaced; the old copy lives on until it exits).
 pub fn install(bytes: &[u8]) -> anyhow::Result<()> {
-    install_at(&std::env::current_exe()?, bytes)
+    install_at(&current_exe()?, bytes)
 }
 
 /// [`install`] for any exe path (tests use a throwaway copy).
+#[cfg(windows)]
 pub fn install_at(exe: &std::path::Path, bytes: &[u8]) -> anyhow::Result<()> {
     let old = exe.with_extension("old.exe");
     let tmp = exe.with_extension("new.exe");
@@ -351,16 +421,45 @@ pub fn install_at(exe: &std::path::Path, bytes: &[u8]) -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(not(windows))]
+pub fn install_at(exe: &std::path::Path, bytes: &[u8]) -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = staging_path(exe);
+    let write = || -> std::io::Result<()> {
+        std::fs::write(&tmp, bytes)?;
+        // Keep the old file's mode (it may be group-executable, etc.),
+        // and always executable by the owner.
+        let mode = std::fs::metadata(exe)
+            .map(|m| m.permissions().mode())
+            .unwrap_or(0o755);
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode | 0o700))
+    };
+    if let Err(e) = write() {
+        let _ = std::fs::remove_file(&tmp);
+        anyhow::bail!("can't write next to {}: {e}", exe.display());
+    }
+    if let Err(e) = std::fs::rename(&tmp, exe) {
+        let _ = std::fs::remove_file(&tmp);
+        anyhow::bail!("can't install the new version: {e}");
+    }
+    Ok(())
+}
+
 /// Remove the previous exe left by an update (call at startup).
 pub fn cleanup_after_update() {
-    if let Ok(exe) = std::env::current_exe() {
+    if let Ok(exe) = current_exe() {
         cleanup_at(&exe);
     }
 }
 
 /// [`cleanup_after_update`] for any exe path.
 pub fn cleanup_at(exe: &std::path::Path) {
-    for leftover in [exe.with_extension("old.exe"), exe.with_extension("new.exe")] {
+    let leftovers = if cfg!(windows) {
+        [exe.with_extension("old.exe"), exe.with_extension("new.exe")]
+    } else {
+        [staging_path(exe), staging_path(exe)]
+    };
+    for leftover in leftovers {
         if std::fs::remove_file(&leftover).is_ok() {
             tracing::info!("removed {} (left by the last update)", leftover.display());
         }
@@ -372,7 +471,7 @@ pub fn cleanup_at(exe: &std::path::Path) {
 /// (two copies would fight over the tracker ports, and the single-instance
 /// lock would turn the new one away).
 pub fn spawn_updated() -> anyhow::Result<()> {
-    let exe = std::env::current_exe()?;
+    let exe = current_exe()?;
     std::process::Command::new(exe)
         .args(restart_args(std::env::args().skip(1), std::process::id()))
         .spawn()?;
@@ -419,7 +518,14 @@ pub fn wait_for_previous(pid: u32) {
         }
     }
     #[cfg(not(windows))]
-    let _ = pid;
+    {
+        // No pidfd without libc: /proc/<pid> exists until the process is gone.
+        let proc = std::path::PathBuf::from(format!("/proc/{pid}"));
+        let until = Instant::now() + Duration::from_secs(15);
+        while proc.exists() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
 }
 
 /// GET a full https:// URL (only this repo's release downloads).
@@ -444,8 +550,9 @@ fn sha256(data: &[u8]) -> anyhow::Result<[u8; 32]> {
 }
 
 #[cfg(not(windows))]
-fn sha256(_data: &[u8]) -> anyhow::Result<[u8; 32]> {
-    anyhow::bail!("updates are Windows-only")
+fn sha256(data: &[u8]) -> anyhow::Result<[u8; 32]> {
+    use sha2::{Digest, Sha256};
+    Ok(Sha256::digest(data).into())
 }
 
 /// Open a release page in the default browser. Refuses anything that
@@ -463,7 +570,7 @@ pub fn open_issues() {
     open_url(&new_issue_url());
 }
 
-/// Open the folder with `rsfacetracking.log` in Explorer.
+/// Open the folder with `rsfacetracking.log` in the file manager.
 pub fn open_logs_folder() {
     let dir = crate::settings::Settings::dir();
     let _ = std::fs::create_dir_all(&dir);
@@ -504,8 +611,32 @@ fn open_url(target: &str) {
         });
 }
 
+/// Linux: `xdg-open` (the desktop's default browser / file manager).
 #[cfg(not(windows))]
-fn open_url(_target: &str) {}
+fn open_url(target: &str) {
+    let target = target.to_string();
+    let _ = std::thread::Builder::new()
+        .name("rsf-open".into())
+        .spawn(move || {
+            // SteamVR starts overlay apps with its own runtime libraries on
+            // LD_LIBRARY_PATH, which can break the browser we start.
+            let r = std::process::Command::new("xdg-open")
+                .arg(&target)
+                .env_remove("LD_LIBRARY_PATH")
+                .env_remove("LD_PRELOAD")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn();
+            match r {
+                // Reaped here so no zombie is left behind.
+                Ok(mut child) => {
+                    let _ = child.wait();
+                }
+                Err(e) => tracing::warn!("couldn't open {target} (is xdg-open installed?): {e}"),
+            }
+        });
+}
 
 /// HTTPS GET `host` + `path` (redirects followed, e.g. to GitHub's
 /// download CDN), up to `max` bytes, reporting progress.
@@ -622,14 +753,52 @@ fn http_get(
     }
 }
 
+/// Linux: ureq over rustls with the bundled Mozilla roots. HTTPS only,
+/// redirects followed (to GitHub's download CDN), 5 s to connect, 15 s
+/// without data, 5 minutes in all.
 #[cfg(not(windows))]
 fn http_get(
-    _host: &str,
-    _path: &str,
-    _max: usize,
-    _progress: &mut dyn FnMut(u64, Option<u64>),
+    host: &str,
+    path: &str,
+    max: usize,
+    progress: &mut dyn FnMut(u64, Option<u64>),
 ) -> anyhow::Result<Vec<u8>> {
-    anyhow::bail!("updates are Windows-only")
+    use std::io::Read;
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .user_agent("RSFaceTracking")
+        .https_only(true)
+        .max_redirects(5)
+        .timeout_connect(Some(Duration::from_secs(5)))
+        .timeout_per_read(Some(Duration::from_secs(15)))
+        .timeout_global(Some(Duration::from_secs(300)))
+        .build()
+        .into();
+    let mut resp = agent
+        .get(format!("https://{host}{path}"))
+        .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", "2022-11-28")
+        .call()
+        .map_err(|e| anyhow::anyhow!("{host}: {e}"))?;
+    anyhow::ensure!(
+        resp.status().as_u16() == 200,
+        "{host} answered HTTP {}",
+        resp.status().as_u16()
+    );
+    let total = resp.body().content_length();
+    let mut reader = resp.body_mut().as_reader();
+    let mut body = Vec::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    progress(0, total);
+    loop {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        body.extend_from_slice(&buf[..n]);
+        anyhow::ensure!(body.len() <= max, "response too large");
+        progress(body.len() as u64, total);
+    }
+    Ok(body)
 }
 
 // ── The background worker ─────────────────────────────────────────────
@@ -1018,7 +1187,7 @@ mod tests {
                 {{"name":"RSFaceTracking-v8.0.0-windows-x64.exe","browser_download_url":"https://evil.example/x.exe"}},
                 {{"name":"RSFaceTracking-v8.0.0-windows-x64.exe.sha256","browser_download_url":"{DL}/v8.0.0/x.sha256"}}]}}]"#
         );
-        let r = newest_from_json(&list, "1.0.0", false).unwrap();
+        let r = newest_for(Os::Windows, &list, "1.0.0", false).unwrap();
         assert_eq!(r.tag, "v9.0.0");
         assert!(r.notes.contains("thing"));
         assert_eq!(
@@ -1030,9 +1199,132 @@ mod tests {
         assert!(r.sha_url.as_deref().unwrap().ends_with(".exe.sha256"));
         // An off-site exe means no in-app install at all for that release
         // (its page is still offered).
-        let r8 = newest_from_json(&list.replace("v9.0.0", "v7.0.0"), "1.0.0", false).unwrap();
+        let r8 = newest_for(
+            Os::Windows,
+            &list.replace("v9.0.0", "v7.0.0"),
+            "1.0.0",
+            false,
+        )
+        .unwrap();
         assert_eq!(r8.tag, "v8.0.0");
         assert!(r8.exe_url.is_none() && r8.sha_url.is_none());
+        // The Windows-only release has nothing in-app for Linux (the page
+        // is still offered).
+        let linux = newest_for(Os::Linux, &list, "1.0.0", false).unwrap();
+        assert_eq!(linux.tag, "v9.0.0");
+        assert!(linux.exe_url.is_none() && linux.sha_url.is_none());
+    }
+
+    #[test]
+    fn linux_takes_the_bare_binary_not_the_tarball_or_the_exe() {
+        let list = format!(
+            r#"[{{"tag_name":"v9.0.0","html_url":"{PAGE}/v9.0.0","assets":[
+                {{"name":"RSFaceTracking-v9.0.0-windows-x64.exe","browser_download_url":"{DL}/v9.0.0/RSFaceTracking-v9.0.0-windows-x64.exe"}},
+                {{"name":"RSFaceTracking-v9.0.0-windows-x64.exe.sha256","browser_download_url":"{DL}/v9.0.0/RSFaceTracking-v9.0.0-windows-x64.exe.sha256"}},
+                {{"name":"RSFaceTracking-v9.0.0-linux-x64.tar.gz","browser_download_url":"{DL}/v9.0.0/RSFaceTracking-v9.0.0-linux-x64.tar.gz"}},
+                {{"name":"RSFaceTracking-v9.0.0-linux-x64.tar.gz.sha256","browser_download_url":"{DL}/v9.0.0/RSFaceTracking-v9.0.0-linux-x64.tar.gz.sha256"}},
+                {{"name":"RSFaceTracking-v9.0.0-linux-x64.sha256","browser_download_url":"{DL}/v9.0.0/RSFaceTracking-v9.0.0-linux-x64.sha256"}},
+                {{"name":"RSFaceTracking-v9.0.0-linux-x64","browser_download_url":"{DL}/v9.0.0/RSFaceTracking-v9.0.0-linux-x64"}}]}}]"#
+        );
+        let l = newest_for(Os::Linux, &list, "1.0.0", false).unwrap();
+        assert_eq!(
+            l.exe_url.as_deref(),
+            Some(&*format!("{DL}/v9.0.0/RSFaceTracking-v9.0.0-linux-x64"))
+        );
+        assert_eq!(
+            l.sha_url.as_deref(),
+            Some(&*format!(
+                "{DL}/v9.0.0/RSFaceTracking-v9.0.0-linux-x64.sha256"
+            ))
+        );
+        let w = newest_for(Os::Windows, &list, "1.0.0", false).unwrap();
+        assert!(w.exe_url.unwrap().ends_with("-windows-x64.exe"));
+    }
+
+    #[test]
+    fn programs_are_told_apart_by_their_header() {
+        assert!(Os::Windows.is_program(b"MZ\x90\0"));
+        assert!(!Os::Windows.is_program(b"\x7fELF\x02"));
+        assert!(Os::Linux.is_program(b"\x7fELF\x02\x01"));
+        assert!(!Os::Linux.is_program(b"MZ\x90\0"));
+        assert!(!Os::Linux.is_program(b"<html>"));
+    }
+
+    #[test]
+    fn a_replaced_linux_exe_path_is_cleaned_and_staging_sits_next_to_it() {
+        use std::path::PathBuf;
+        assert_eq!(
+            strip_deleted(PathBuf::from("/opt/rsp/rsfacetracking (deleted)")),
+            PathBuf::from("/opt/rsp/rsfacetracking")
+        );
+        assert_eq!(
+            strip_deleted(PathBuf::from("/opt/rsp/rsfacetracking")),
+            PathBuf::from("/opt/rsp/rsfacetracking")
+        );
+        assert_eq!(
+            staging_path(&PathBuf::from("/opt/rsp/rsfacetracking")),
+            PathBuf::from("/opt/rsp/rsfacetracking.new")
+        );
+    }
+
+    /// Linux only (it runs in CI): download verified against a fake
+    /// server, written next to the exe, executable, renamed over it.
+    #[cfg(unix)]
+    #[test]
+    fn linux_download_verify_and_swap() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut elf = b"\x7fELF".to_vec();
+        elf.extend((0..100_000u32).map(|i| (i % 241) as u8));
+        let hex: String = sha256(&elf)
+            .unwrap()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let sha = format!("{hex}  RSFaceTracking-v9.9.9-linux-x64\n");
+        let r = Release {
+            tag: "v9.9.9".into(),
+            url: format!("{PAGE}/v9.9.9"),
+            prerelease: true,
+            notes: String::new(),
+            exe_url: Some(format!("{DL}/v9.9.9/RSFaceTracking-v9.9.9-linux-x64")),
+            sha_url: Some(format!(
+                "{DL}/v9.9.9/RSFaceTracking-v9.9.9-linux-x64.sha256"
+            )),
+        };
+        let mut serve = |url: &str, _max: usize, _p: &mut dyn FnMut(u64, Option<u64>)| {
+            Ok(if url.ends_with(".sha256") {
+                sha.clone().into_bytes()
+            } else {
+                elf.clone()
+            })
+        };
+        let bytes = download_via(&r, &mut serve, &mut |_, _| {}).unwrap();
+        assert_eq!(bytes, elf);
+        // A damaged download and a Windows exe are both refused.
+        let mut bad = |url: &str, _max: usize, _p: &mut dyn FnMut(u64, Option<u64>)| {
+            Ok(if url.ends_with(".sha256") {
+                sha.clone().into_bytes()
+            } else {
+                b"\x7fELF damaged".to_vec()
+            })
+        };
+        assert!(download_via(&r, &mut bad, &mut |_, _| {}).is_err());
+
+        let dir = std::env::temp_dir().join(format!("rsf-updater-linux-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("rsfacetracking");
+        std::fs::write(&exe, b"\x7fELF old").unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        install_at(&exe, &bytes).unwrap();
+        assert_eq!(std::fs::read(&exe).unwrap(), elf);
+        let mode = std::fs::metadata(&exe).unwrap().permissions().mode();
+        assert!(mode & 0o100 != 0, "owner-executable, got {mode:o}");
+        assert!(!staging_path(&exe).exists());
+        // A leftover staging file from an interrupted update is swept.
+        std::fs::write(staging_path(&exe), b"x").unwrap();
+        cleanup_at(&exe);
+        assert!(!staging_path(&exe).exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1065,7 +1357,6 @@ mod tests {
         assert!(parse_sha256("nope").is_none());
     }
 
-    #[cfg(windows)]
     #[test]
     fn sha256_matches_the_known_vector() {
         // SHA-256("abc").
@@ -1116,6 +1407,32 @@ mod tests {
         assert_eq!(u.state.status, Status::Idle);
         let mut s = Updater::new(Mode::Steam);
         assert!(!s.tick(&UpdatesCfg::default()));
+    }
+
+    /// Linux: the restarted copy waits on `/proc/<pid>` for a real process.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_restarted_copy_waits_for_the_old_one_to_exit() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("1")
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        // Reaped as soon as it exits (a zombie still has a /proc entry).
+        let reaper = std::thread::spawn(move || child.wait());
+        let t = Instant::now();
+        wait_for_previous(pid);
+        let waited = t.elapsed();
+        let _ = reaper.join();
+        assert!(
+            waited >= Duration::from_millis(500),
+            "returned before the process exited: {waited:?}"
+        );
+        assert!(waited < Duration::from_secs(10));
+        // A pid that's gone: no wait at all.
+        let t = Instant::now();
+        wait_for_previous(u32::MAX - 7);
+        assert!(t.elapsed() < Duration::from_millis(200));
     }
 
     #[test]

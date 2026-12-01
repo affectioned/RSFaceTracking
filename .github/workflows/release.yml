@@ -95,6 +95,75 @@ jobs:
           gh release create "$GITHUB_REF_NAME" "$ASSET" "$ASSET.sha256" "$EXE" "$EXE.sha256" \
             --title "RSFaceTracking $GITHUB_REF_NAME" "${notes_arg[@]}" $pre
 
+  linux:
+    # The Linux build joins the release the Windows job created (and so
+    # waits for it): a tarball for people, and the bare binary the in-app
+    # updater downloads, each with a .sha256.
+    name: Linux x64 assets
+    needs: github
+    runs-on: ubuntu-latest
+    env:
+      # OpenVR's client library, bundled in the tarball: SteamVR's runtime
+      # folder doesn't reliably carry it. Pinned to the SDK tag and checked.
+      OPENVR_TAG: v2.5.1
+      OPENVR_SO_SHA256: d3697118056241ee008b5b632fe3e27ac9d712f5a7c73feb3cb877b09b07baa3
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev \
+            libxrandr-dev libxi-dev libxcb1-dev libvulkan1 mesa-vulkan-drivers
+
+      - name: Test
+        run: cargo test --workspace --locked
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Build
+        run: |
+          export RSF_VERSION="${GITHUB_REF_NAME#v}"
+          export RSF_COMMIT="${GITHUB_SHA::7}"
+          if [ -f "docs/releases/${GITHUB_REF_NAME}.md" ]; then
+            export RSF_NOTES="$(cat "docs/releases/${GITHUB_REF_NAME}.md")"
+          fi
+          cargo build --release --locked -p rsf-app
+
+      - name: Package
+        run: |
+          name="RSFaceTracking-${GITHUB_REF_NAME}-linux-x64"
+          mkdir -p "stage/$name" dist
+          cp target/release/rsfacetracking README.md LICENSE-MIT LICENSE-APACHE \
+            docs/THIRD-PARTY.md docs/VRCFaceTracking-LICENSE.txt "stage/$name/"
+          chmod +x "stage/$name/rsfacetracking"
+          base="https://raw.githubusercontent.com/ValveSoftware/openvr/${OPENVR_TAG}"
+          curl -fsSL "$base/lib/linux64/libopenvr_api.so" -o "stage/$name/libopenvr_api.so"
+          curl -fsSL "$base/LICENSE" -o "stage/$name/LICENSE-OPENVR"
+          echo "$OPENVR_SO_SHA256  stage/$name/libopenvr_api.so" | sha256sum -c -
+          tar -C stage -czf "dist/$name.tar.gz" "$name"
+          # The bare binary: what the in-app updater downloads.
+          cp "stage/$name/rsfacetracking" "dist/$name"
+          cd dist
+          sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+          sha256sum "$name" > "$name.sha256"
+          ls -l
+
+      - name: Upload to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          name="RSFaceTracking-${GITHUB_REF_NAME}-linux-x64"
+          gh release upload "$GITHUB_REF_NAME" \
+            "dist/$name.tar.gz" "dist/$name.tar.gz.sha256" \
+            "dist/$name" "dist/$name.sha256" --clobber
+
   steam:
     # Off until the Steam app exists. To turn on: set the repository
     # variable STEAM_ENABLED=true plus STEAM_APP_ID, and the secrets

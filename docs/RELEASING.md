@@ -2,7 +2,7 @@
 
 | | GitHub build | Steam build |
 |---|---|---|
-| Built by | `.github/workflows/release.yml`, job `github` | same workflow, job `steam` (off for now) |
+| Built by | `.github/workflows/release.yml`, job `github` (Windows) and `linux` (needs `github`, uploads to its release) | same workflow, job `steam` (off for now) |
 | Cargo features | default | `--features steam` |
 | Updates | In the app, by itself: installed in the background, used from the next start (see below). | Steam updates it; the in-app updater is off. |
 | Testers | Pre-releases (`v0.1.0-beta.1`) | A Steam beta branch (default `testers`) |
@@ -40,6 +40,24 @@
    notes, the zip, and the bare `RSFaceTracking-<tag>-windows-x64.exe` +
    `.exe.sha256` that the in-app updater downloads. Each has a SHA-256
    file.
+
+   The `linux` job then runs after it (`needs: github`, since the release
+   must exist): tests, clippy, a `--release` build with the same stamps,
+   and uploads with `gh release upload --clobber`:
+
+   - `RSFaceTracking-<tag>-linux-x64.tar.gz` (+ `.tar.gz.sha256`): the
+     binary, README, both licences, the third-party notices, and Valve's
+     `libopenvr_api.so` + `LICENSE-OPENVR` (fetched from the OpenVR SDK
+     tag pinned in the workflow, `OPENVR_TAG`, and checked against
+     `OPENVR_SO_SHA256`: update both together)
+   - `RSFaceTracking-<tag>-linux-x64` (+ `.sha256`): the bare binary the
+     Linux updater downloads. Its name must end in exactly `-linux-x64`:
+     the updater picks assets by suffix (`-windows-x64.exe` on Windows,
+     `-linux-x64` on Linux, plus `.sha256`).
+
+   If the Linux job fails, the Windows release is already out; fix and
+   re-run just that job from the Actions page (`--clobber` replaces any
+   half-uploaded assets).
 
 ## How in-app updates work
 
@@ -84,16 +102,29 @@
 - The install downloads the `.exe.sha256` first, then the exe, checks
   the hash and the `MZ` header, renames the running exe to
   `rsfacetracking.old.exe` and writes the new one in its place (put back
-  on any failure). Tracking keeps running meanwhile. **Restart now**
+  on any failure). **Linux:** the same with the bare `-linux-x64` binary
+  and its `.sha256`, an `\x7fELF` header check, the new file written next
+  to the binary as `rsfacetracking.new`, made executable and renamed over
+  the running one (Linux allows that; nothing is left to clean up but a
+  stray `.new` after a crash). HTTPS is `ureq` with rustls and the bundled
+  Mozilla roots (no OpenSSL needed), SHA-256 is the pure-Rust `sha2`;
+  Windows keeps WinHTTP and CNG. Tracking keeps running meanwhile. **Restart now**
   starts the new exe with `--after-update <pid>` and quits; the new copy
   waits for the old one to exit (it holds the single-instance lock
-  `Local\RSFaceTracking.single-instance` and the tracker ports),
+  `Local\RSFaceTracking.single-instance`, Linux: a `flock` on
+  `rsfacetracking.lock`, and the tracker ports),
   registers with SteamVR as usual and deletes `rsfacetracking.old.exe`.
   Without it, the new version starts the next time SteamVR starts it.
 - The first start of a new version says "Updated to `<version>`" once
   (in the header until About is opened, and in About › Updates for that
   run), from `[updates] last_version`. A first install and local builds
   say nothing.
+
+## What Linux testers do
+
+Unpack the tarball somewhere writable, start SteamVR (or not: the window
+works alone), run `./rsfacetracking` once from a terminal. Settings and the
+log are in `~/.config/RSFaceTracking`. See the README's Linux section.
 
 ## What testers do
 

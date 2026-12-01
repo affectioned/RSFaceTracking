@@ -114,13 +114,16 @@ fn run(after_update: bool) -> Result<()> {
     if let Some(v) = &updated {
         tracing::info!("first start of {v}");
     }
-    // A second launch finds us through this event (made once we hold the
-    // single-instance lock).
+    // A second launch finds us through this event (Linux: socket), made
+    // once we hold the single-instance lock.
     let ctl = Arc::new(control::Control::new());
     #[cfg(windows)]
-    match control::ShowSignal::create(control::SHOW_EVENT) {
+    let sig = control::ShowSignal::create(control::SHOW_EVENT);
+    #[cfg(not(windows))]
+    let sig = control::ShowSignal::create(&control::socket_path());
+    match sig {
         Some(sig) => sig.forward_to(ctl.clone()),
-        None => tracing::warn!("no show-window event; a second launch can't reach this copy"),
+        None => tracing::warn!("no show-window signal; a second launch can't reach this copy"),
     }
     // One shared state; the update check has its own thread, and the
     // bridge too.
@@ -172,7 +175,6 @@ fn run(after_update: bool) -> Result<()> {
     r
 }
 
-/// `%APPDATA%\RSFaceTracking\rsfacetracking.log` (fresh each run) and stderr.
 /// Is a copy already holding the single-instance lock? (Looks only; the
 /// lock itself is taken in `run`.)
 #[cfg(windows)]
@@ -197,9 +199,13 @@ fn another_copy_running() -> bool {
 
 #[cfg(not(windows))]
 fn another_copy_running() -> bool {
-    false
+    // Taking the lock and letting it go at once tells whether it's held.
+    open_lock().is_some_and(|f| f.try_lock().is_err())
 }
 
+/// `%APPDATA%\RSFaceTracking\rsfacetracking.log` (Linux:
+/// `~/.config/RSFaceTracking/`; fresh each run) and stderr. `RUST_LOG`
+/// overrides the level.
 fn init_logging() {
     use tracing_subscriber::{fmt, prelude::*, EnvFilter};
     let dir = Settings::dir();
@@ -248,9 +254,34 @@ fn single_instance() -> Option<windows::Win32::Foundation::HANDLE> {
     }
 }
 
+/// The lock file: `rsfacetracking.lock` in the runtime folder.
 #[cfg(not(windows))]
-fn single_instance() -> Option<()> {
-    Some(())
+fn open_lock() -> Option<std::fs::File> {
+    let dir = control::runtime_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("rsfacetracking.lock"))
+        .map_err(|e| tracing::warn!("single-instance lock: {e}"))
+        .ok()
+}
+
+/// Linux: an exclusive `flock` on the lock file, held for the process
+/// lifetime and dropped by the kernel when we exit, however we exit.
+#[cfg(not(windows))]
+fn single_instance() -> Option<std::fs::File> {
+    let file = open_lock()?;
+    match file.try_lock() {
+        Ok(()) => Some(file),
+        Err(std::fs::TryLockError::WouldBlock) => None,
+        // A filesystem without locks: better to run than to refuse.
+        Err(e) => {
+            tracing::warn!("single-instance lock unavailable: {e}");
+            Some(file)
+        }
+    }
 }
 
 /// The dashboard tabs as 1920 × 1080 PNGs with demo values.

@@ -24,25 +24,35 @@ const DASH_PX: [u32; 2] = [1600, 900];
 const DASH_PPP: f32 = 1.5;
 const ICON: &[u8] = include_bytes!("../assets/icon.png");
 
+/// The manifest's key for the program path on this OS.
+const BINARY_KEY: &str = if cfg!(windows) {
+    "binary_path_windows"
+} else {
+    "binary_path_linux"
+};
+
+/// The .vrmanifest document: `exe` goes under this OS's binary key.
+fn manifest(exe: &Path, dir: &Path) -> serde_json::Value {
+    let mut app = serde_json::json!({
+        "app_key": APP_KEY,
+        "launch_type": "binary",
+        "arguments": "",
+        "is_dashboard_overlay": true,
+        "image_path": dir.join("icon.png").to_string_lossy(),
+        "strings": { "en_us": {
+            "name": "RSFaceTracking",
+            "description": "Eye and face tracking for VRChat"
+        } }
+    });
+    app[BINARY_KEY] = serde_json::Value::from(exe.to_string_lossy().into_owned());
+    serde_json::json!({ "source": "builtin", "applications": [app] })
+}
+
 fn register(vr: &OpenVr, dir: &Path) {
-    let Ok(exe) = std::env::current_exe() else {
+    let Ok(exe) = crate::update::current_exe() else {
         return warn!("can't find our own exe; no auto-launch");
     };
-    let doc = serde_json::json!({
-        "source": "builtin",
-        "applications": [{
-            "app_key": APP_KEY,
-            "launch_type": "binary",
-            "binary_path_windows": exe.to_string_lossy(),
-            "arguments": "",
-            "is_dashboard_overlay": true,
-            "image_path": dir.join("icon.png").to_string_lossy(),
-            "strings": { "en_us": {
-                "name": "RSFaceTracking",
-                "description": "Eye and face tracking for VRChat"
-            } }
-        }]
-    });
+    let doc = manifest(&exe, dir);
     let path = dir.join("rsfacetracking.vrmanifest");
     if let Err(e) = std::fs::write(
         &path,
@@ -60,7 +70,13 @@ fn register(vr: &OpenVr, dir: &Path) {
 }
 
 /// The SteamVR server's process: its presence is "SteamVR is running".
-const SERVER_EXE: &str = "vrserver.exe";
+/// Linux: the process is `vrserver` (SteamVR's `bin/linux64/vrserver`,
+/// started by `vrmonitor`; `/proc/<pid>/comm` shows that name).
+const SERVER_EXE: &str = if cfg!(windows) {
+    "vrserver.exe"
+} else {
+    "vrserver"
+};
 
 /// OpenVR may be initialised only while SteamVR's server is running.
 pub fn should_try_openvr<'a>(processes: impl IntoIterator<Item = &'a str>) -> bool {
@@ -98,9 +114,21 @@ fn running_process_names() -> Vec<String> {
     out
 }
 
+/// Linux: every process's `comm` from `/proc` (its name, up to 15 chars).
 #[cfg(not(windows))]
 fn running_process_names() -> Vec<String> {
-    Vec::new()
+    let Ok(dir) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    dir.flatten()
+        .filter(|e| {
+            e.file_name()
+                .to_str()
+                .is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()))
+        })
+        .filter_map(|e| std::fs::read_to_string(e.path().join("comm")).ok())
+        .map(|c| c.trim_end().to_owned())
+        .collect()
 }
 
 /// Look for SteamVR until it's there, serve the dashboard until it quits,
@@ -150,6 +178,20 @@ pub fn supervise(app: &Mutex<App>, ctl: &Control, gpu: Option<&Arc<Gpu>>) {
 fn run(app: &Mutex<App>, ctl: &Control, gpu: &Gpu) -> Result<()> {
     let vr = OpenVr::init().context("starting OpenVR")?;
     let system = vr.system().context("IVRSystem")?;
+    if let Err(e) = gpu.check_steamvr(&vr) {
+        // No dashboard tab, but the window and the bridge go on, and the
+        // app still follows SteamVR out.
+        warn!("no SteamVR dashboard tab: {e:#}");
+        ctl.steamvr_connected();
+        while !ctl.should_quit() {
+            if system.poll_events().quit {
+                info!("SteamVR is closing");
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        return Ok(());
+    }
     let overlay = vr.overlay().context("IVROverlay")?;
     let dir = Settings::dir().join("steamvr");
     std::fs::create_dir_all(&dir)?;
@@ -224,12 +266,27 @@ fn run(app: &Mutex<App>, ctl: &Control, gpu: &Gpu) -> Result<()> {
             if lock(app).exit_requested {
                 ctl.wake(Wake::Quit);
             }
+            // The window may be presenting on this queue: one at a time.
+            let _q = gpu.queue_guard();
             // SAFETY: the resource and queue belong to `panel`, alive here.
+            #[cfg(windows)]
             unsafe {
                 if let Err(e) = overlay.set_texture_d3d12(dash, panel.raw.0, panel.raw.1) {
                     warn!("dashboard texture: {e}");
                 }
             }
+            // SAFETY: the image and device handles belong to `panel` and
+            // `gpu`, alive here; render() finished the drawing and left the
+            // image in TRANSFER_SRC_OPTIMAL.
+            #[cfg(not(windows))]
+            if let Some(img) = &panel.vk {
+                unsafe {
+                    if let Err(e) = overlay.set_texture_vulkan(dash, img) {
+                        warn!("dashboard texture: {e}");
+                    }
+                }
+            }
+            drop(_q);
         } else if !shown {
             pending.clear();
         }
@@ -248,15 +305,62 @@ mod tests {
 
     #[test]
     fn openvr_is_only_tried_while_steamvr_is_running() {
+        // Windows: vrserver.exe; Linux: vrserver (what /proc says).
+        let server = SERVER_EXE;
+        let ext = if cfg!(windows) { ".exe" } else { "" };
         assert!(!should_try_openvr([]));
         assert!(!should_try_openvr([
             "explorer.exe",
-            "vrmonitor.exe",
-            "steam.exe"
+            &format!("vrmonitor{ext}"),
+            &format!("steam{ext}"),
+            "vrcompositor",
         ]));
-        assert!(should_try_openvr(["explorer.exe", "vrserver.exe"]));
-        assert!(should_try_openvr(["VRServer.EXE"]), "case doesn't matter");
-        assert!(!should_try_openvr(["vrserver.exe.bak", "myvrserver.exe"]));
+        assert!(should_try_openvr(["explorer.exe", server]));
+        assert!(
+            should_try_openvr([server.to_uppercase().as_str()]),
+            "case doesn't matter"
+        );
+        assert!(!should_try_openvr([
+            format!("{server}.bak").as_str(),
+            format!("my{server}").as_str()
+        ]));
+    }
+
+    #[test]
+    fn the_manifest_names_the_program_for_this_os_only() {
+        let exe = Path::new(if cfg!(windows) {
+            r"C:\Apps\rsfacetracking.exe"
+        } else {
+            "/opt/rsfacetracking/rsfacetracking"
+        });
+        let m = manifest(exe, Path::new("cfg"));
+        let app = &m["applications"][0];
+        assert_eq!(app["app_key"], APP_KEY);
+        assert_eq!(app["launch_type"], "binary");
+        assert_eq!(app["is_dashboard_overlay"], true);
+        assert_eq!(app[BINARY_KEY], exe.to_string_lossy().as_ref());
+        let (here, other) = if cfg!(windows) {
+            ("binary_path_windows", "binary_path_linux")
+        } else {
+            ("binary_path_linux", "binary_path_windows")
+        };
+        assert_eq!(BINARY_KEY, here);
+        assert!(app.get(other).is_none());
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn the_process_list_has_our_own_test_process() {
+        // comm is the executable's name cut to 15 characters.
+        let me = std::env::current_exe().unwrap();
+        let name: String = me
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .chars()
+            .take(15)
+            .collect();
+        assert!(running_process_names().contains(&name));
     }
 
     #[cfg(windows)]

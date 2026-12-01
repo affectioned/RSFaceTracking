@@ -47,6 +47,40 @@ pub struct D3D12TextureData_t {
     pub m_nNodeMask: u32,
 }
 
+/// `VRVulkanTextureData_t` (openvr_capi.h, same at v1.12.5 and v2.5.1):
+/// what OpenVR reads from `Texture_t.handle` for `ETextureType_Vulkan`.
+/// The `Vk*` handles are dispatchable (pointers); `m_nImage` is a
+/// non-dispatchable `VkImage` (a u64 even on 32-bit).
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct VRVulkanTextureData_t {
+    pub m_nImage: u64,
+    pub m_pDevice: *mut c_void,
+    pub m_pPhysicalDevice: *mut c_void,
+    pub m_pInstance: *mut c_void,
+    pub m_pQueue: *mut c_void,
+    pub m_nQueueFamilyIndex: u32,
+    pub m_nWidth: u32,
+    pub m_nHeight: u32,
+    pub m_nFormat: u32,
+    pub m_nSampleCount: u32,
+}
+
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(std::mem::offset_of!(VRVulkanTextureData_t, m_nImage) == 0);
+    assert!(std::mem::offset_of!(VRVulkanTextureData_t, m_pDevice) == 8);
+    assert!(std::mem::offset_of!(VRVulkanTextureData_t, m_pPhysicalDevice) == 16);
+    assert!(std::mem::offset_of!(VRVulkanTextureData_t, m_pInstance) == 24);
+    assert!(std::mem::offset_of!(VRVulkanTextureData_t, m_pQueue) == 32);
+    assert!(std::mem::offset_of!(VRVulkanTextureData_t, m_nQueueFamilyIndex) == 40);
+    assert!(std::mem::offset_of!(VRVulkanTextureData_t, m_nWidth) == 44);
+    assert!(std::mem::offset_of!(VRVulkanTextureData_t, m_nHeight) == 48);
+    assert!(std::mem::offset_of!(VRVulkanTextureData_t, m_nFormat) == 52);
+    assert!(std::mem::offset_of!(VRVulkanTextureData_t, m_nSampleCount) == 56);
+    assert!(std::mem::size_of::<VRVulkanTextureData_t>() == 64);
+};
+
 pub type EColorSpace = i32;
 pub const EColorSpace_Auto: EColorSpace = 0;
 pub const EColorSpace_Gamma: EColorSpace = 1;
@@ -328,8 +362,17 @@ pub struct IVRSystemFnTable {
         pfSecondsSinceLastVsync: *mut f32,
         pulFrameCounter: *mut u64,
     ) -> bool, // 5
-    /// Slots 6..=10: adapter / display. Unused here.
-    pub _pad_00: [*const c_void; 5],
+    /// Slots 6..=7: GetD3D9AdapterIndex, GetDXGIOutputInfo. Unused here.
+    pub _pad_00: [*const c_void; 2],
+    /// Slot 8 (IVRSystem_022; _026 moves it to 9): the VkPhysicalDevice
+    /// the headset is attached to, for a Vulkan app on a multi-GPU box.
+    pub GetOutputDevice: unsafe extern "system" fn(
+        pnDevice: *mut u64,
+        textureType: ETextureType,
+        pInstance: *mut c_void,
+    ), // 8
+    /// Slots 9..=10: IsDisplayOnDesktop, SetDisplayVisibility. Unused here.
+    pub _pad_00a2: [*const c_void; 2],
     pub GetDeviceToAbsoluteTrackingPose: unsafe extern "system" fn(
         eOrigin: ETrackingUniverseOrigin,
         fPredictedSecondsToPhotonsFromNow: f32,
@@ -417,6 +460,7 @@ pub const VROverlayInputMethod_Mouse: i32 = 1;
 
 const _: () = {
     const P: usize = std::mem::size_of::<*const c_void>();
+    assert!(std::mem::offset_of!(IVRSystemFnTable, GetOutputDevice) == 8 * P);
     assert!(std::mem::offset_of!(IVRSystemFnTable, PollNextEvent) == 29 * P);
     assert!(std::mem::offset_of!(IVRSystemFnTable, TriggerHapticPulse) == 35 * P);
     assert!(std::mem::offset_of!(IVRSystemFnTable, AcknowledgeQuit_Exiting) == 43 * P);
@@ -717,6 +761,18 @@ pub struct IVRCompositorFnTable {
         unsafe extern "system" fn(pTiming: *mut Compositor_FrameTiming, unFramesAgo: u32) -> bool, // 10
     pub GetFrameTimings:
         unsafe extern "system" fn(pTiming: *mut Compositor_FrameTiming, nFrames: u32) -> u32, // 11
+    /// Slots 12..=40: pacing, fade, skybox, mirror windows, GL/D3D11
+    /// mirror textures. Unused here.
+    pub _pad_compositor: [*const c_void; 29],
+    /// `pchValue` receives a space-separated extension list; returns the
+    /// size needed including the nul (0 = none).
+    pub GetVulkanInstanceExtensionsRequired:
+        unsafe extern "system" fn(pchValue: *mut c_char, unBufferSize: u32) -> u32, // 41
+    pub GetVulkanDeviceExtensionsRequired: unsafe extern "system" fn(
+        pPhysicalDevice: *mut c_void,
+        pchValue: *mut c_char,
+        unBufferSize: u32,
+    ) -> u32, // 42
 }
 
 /// `Compositor_FrameTiming` (natural alignment: no #pragma pack in the
@@ -768,6 +824,12 @@ const _: () = {
     assert!(std::mem::offset_of!(IVRCompositorFnTable, GetTrackingSpace) == P);
     assert!(std::mem::offset_of!(IVRCompositorFnTable, GetFrameTiming) == 10 * P);
     assert!(std::mem::offset_of!(IVRCompositorFnTable, GetFrameTimings) == 11 * P);
+    assert!(
+        std::mem::offset_of!(IVRCompositorFnTable, GetVulkanInstanceExtensionsRequired) == 41 * P
+    );
+    assert!(
+        std::mem::offset_of!(IVRCompositorFnTable, GetVulkanDeviceExtensionsRequired) == 42 * P
+    );
     // 6 × u32, then the f64 at 24 (8-aligned), 16 × f32 → pose at 96,
     // 80-byte pose → 176, 2 × u32 + f32 → 188, padded to 8 → 192.
     assert!(std::mem::offset_of!(Compositor_FrameTiming, m_flSystemTimeInSeconds) == 24);

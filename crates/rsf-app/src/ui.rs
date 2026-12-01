@@ -533,6 +533,9 @@ fn sources_page(ui: &mut egui::Ui, s: &mut Settings, st: &Status) {
             note(ui, "Desktop Baballonia, or the Frame's \"Babble OSC\" output.");
         });
         card(&mut c[1], icons::HEADSET, "Bigscreen Beyond 2e", |ui| {
+            if !cfg!(windows) {
+                return windows_only(ui, "Bigscreen's eye-tracking app is Windows software and hands its data over through Windows shared memory.");
+            }
             let r = ui.checkbox(&mut s.sources.beyond, "Beyond eye tracking");
             track(ui, "Beyond", r);
             note(ui, "In the Bigscreen Beyond eye-tracking app, turn on the VRCFT output and turn off VRChat OSC.");
@@ -565,18 +568,29 @@ fn sources_page(ui: &mut egui::Ui, s: &mut Settings, st: &Status) {
     };
     ui.columns(2, |c| {
         card(&mut c[0], icons::HEADSET, "Meta Quest Pro", |ui| {
-            let r = ui.checkbox(&mut s.sources.virtual_desktop, "Virtual Desktop");
-            track(ui, "Virtual Desktop", r);
-            state(ui, Source::VirtualDesktop);
+            if cfg!(windows) {
+                let r = ui.checkbox(&mut s.sources.virtual_desktop, "Virtual Desktop");
+                track(ui, "Virtual Desktop", r);
+                state(ui, Source::VirtualDesktop);
+            } else {
+                ui.label(body_muted("Virtual Desktop: Windows only"));
+            }
             let r = ui.checkbox(&mut s.sources.alvr, "ALVR");
             track(ui, "ALVR", r);
             state(ui, Source::Alvr);
             let r = ui.checkbox(&mut s.sources.steam_link, "Steam Link");
             track(ui, "Steam Link", r);
             state(ui, Source::SteamLink);
-            note(ui, "Virtual Desktop: Streaming › Forward tracking data to PC. ALVR: face tracking sink VRCFaceTracking. Steam Link: OSC on, share eye and face data, port 9015.");
+            if cfg!(windows) {
+                note(ui, "Virtual Desktop: Streaming › Forward tracking data to PC. ALVR: face tracking sink VRCFaceTracking. Steam Link: OSC on, share eye and face data, port 9015.");
+            } else {
+                note(ui, "ALVR: face tracking sink VRCFaceTracking. Steam Link: OSC on, share eye and face data, port 9015.");
+            }
         });
         card(&mut c[0], icons::HEADSET, "HTC Vive", |ui| {
+            if !cfg!(windows) {
+                return windows_only(ui, "These use HTC's own Windows DLLs (SRanipal, Vive Streaming) from your SRanipal / VIVE Hub install.");
+            }
             let r = ui.checkbox(&mut s.sources.sranipal, "Vive Pro Eye / Facial Tracker (SRanipal)");
             track(ui, "SRanipal", r);
             state(ui, Source::SRanipal);
@@ -591,21 +605,35 @@ fn sources_page(ui: &mut egui::Ui, s: &mut Settings, st: &Status) {
             let r = ui.checkbox(&mut s.sources.brokeneye, "Crystal / Crystal Super (BrokenEye)");
             track(ui, "BrokenEye", r);
             state(ui, Source::BrokenEye);
-            note(ui, "Calibrate eye tracking in Pimax Play, then run BrokenEye.");
+            if cfg!(windows) {
+                note(ui, "Calibrate eye tracking in Pimax Play, then run BrokenEye.");
+            } else {
+                note(ui, "BrokenEye is Windows software: this connects to its API on 127.0.0.1:5555, so it only finds it when something serves that here (for example BrokenEye under Wine / Proton).");
+            }
         });
         card(&mut c[1], icons::HEADSET, "PICO 4 Pro / Enterprise", |ui| {
             let r = ui.checkbox(&mut s.sources.pico, "PICO Connect / Streaming Assistant");
             track(ui, "PICO", r);
             state(ui, Source::Pico);
-            note(ui, "Turn on eye and face tracking in the headset's LAB settings. PICO Connect: with it closed, set \"faceTrackingTransferProtocol\": 2 under \"lab\" in %APPDATA%\\PICO Connect\\settings.json, then start it again.");
+            if cfg!(windows) {
+                note(ui, "Turn on eye and face tracking in the headset's LAB settings. PICO Connect: with it closed, set \"faceTrackingTransferProtocol\": 2 under \"lab\" in %APPDATA%\\PICO Connect\\settings.json, then start it again.");
+            } else {
+                note(ui, "PICO's own PC software is Windows only: this just listens on UDP 29765 / 29763 for what it would send. PICO through ALVR is the ALVR entry under Meta Quest Pro.");
+            }
         });
         card(&mut c[1], icons::HEADSET, "PlayStation VR2", |ui| {
+            if !cfg!(windows) {
+                return windows_only(ui, "PSVR2 Toolkit is a Windows SteamVR driver and library.");
+            }
             let r = ui.checkbox(&mut s.sources.psvr2, "PSVR2 Toolkit");
             track(ui, "PS VR2", r);
             state(ui, Source::Psvr2);
             note(ui, "Install PSVR2 Toolkit and turn on its eye tracking, then start SteamVR with the headset once.");
         });
         card(&mut c[1], icons::HEADSET, "Varjo", |ui| {
+            if !cfg!(windows) {
+                return windows_only(ui, "Varjo Base and its VarjoLib.dll are Windows only.");
+            }
             let r = ui.checkbox(&mut s.sources.varjo, "Aero / XR-3 / XR-4");
             track(ui, "Varjo", r);
             state(ui, Source::Varjo);
@@ -640,6 +668,13 @@ fn sources_page(ui: &mut egui::Ui, s: &mut Settings, st: &Status) {
             note(ui, "MeowFace: enter this PC's IP in the app. Webcam: send VMC with ARKit perfect-sync blendshapes to 127.0.0.1, port 39539.");
         });
     });
+}
+
+/// What a source that needs Windows software shows on Linux, in place of
+/// its checkboxes (they'd do nothing).
+fn windows_only(ui: &mut egui::Ui, why: &str) {
+    ui.label(body_muted("Windows only"));
+    note(ui, why);
 }
 
 // ── About: version, updates, release notes, help ──────────────────────
@@ -1086,8 +1121,8 @@ mod tests {
             r.click("Sources");
             assert_eq!(r.page.tab, Tab::Sources);
             let before = r.s.clone();
-            r.click("Beyond");
-            assert!(!r.s.sources.beyond);
+            r.click("Frame");
+            assert!(!r.s.sources.frame);
             assert!(
                 r.s.bridge_differs(&before),
                 "a source change restarts the bridge"

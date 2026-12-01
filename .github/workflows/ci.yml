@@ -36,6 +36,37 @@ jobs:
       - name: Clippy (Steam build)
         run: cargo clippy -p rsf-app --features steam --locked -- -D warnings
 
+  linux:
+    name: Build, test, clippy (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      # winit loads X11 / Wayland / xkbcommon at run time (dlopen), so these
+      # -dev packages are belt and braces for the build. The Mesa software
+      # Vulkan driver (lavapipe) lets the GPU tests run on the runner: the
+      # Vulkan device made for SteamVR and the headless page render.
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev \
+            libxrandr-dev libxi-dev libxcb1-dev libvulkan1 mesa-vulkan-drivers
+      - name: Build
+        run: cargo build --workspace --all-targets --locked
+      # Nothing here needs SteamVR or a headset: the engine is tested against
+      # a fake, and the Linux updater / single-instance / show-window tests
+      # run on the runner.
+      - name: Test
+        run: cargo test --workspace --locked
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Clippy (Steam build)
+        run: cargo clippy -p rsf-app --all-targets --features steam --locked -- -D warnings
+
   deny:
     name: cargo-deny (licences, advisories, sources)
     runs-on: ubuntu-latest

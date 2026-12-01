@@ -5,10 +5,31 @@
 //! the main thread (winit's event loop), the SteamVR loop on its own thread;
 //! they reach each other through a [`Control`] (flags + a wake-up for the
 //! window's event loop). A second launch reaches the running copy through a
-//! named event ([`ShowSignal`]).
+//! named event on Windows, a Unix socket on Linux ([`ShowSignal`]).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+
+/// Linux: where the single-instance lock and the show-window socket live:
+/// `$XDG_RUNTIME_DIR` (per user, mode 0700, cleared at logout), else the
+/// config folder.
+#[cfg(not(windows))]
+pub fn runtime_dir() -> std::path::PathBuf {
+    runtime_dir_from(std::env::var_os("XDG_RUNTIME_DIR"), || {
+        crate::settings::Settings::dir()
+    })
+}
+
+#[cfg(not(windows))]
+fn runtime_dir_from(
+    xdg: Option<std::ffi::OsString>,
+    fallback: impl FnOnce() -> std::path::PathBuf,
+) -> std::path::PathBuf {
+    // Per the XDG spec a relative value is ignored.
+    xdg.map(std::path::PathBuf::from)
+        .filter(|p| p.is_absolute() && p.is_dir())
+        .unwrap_or_else(fallback)
+}
 
 /// Something for the window's event loop to do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -161,21 +182,68 @@ impl Drop for ShowSignal {
     }
 }
 
+/// Linux: "show your window" is a connection to a Unix socket the running
+/// copy listens on (`rsfacetracking.sock` in [`runtime_dir`]); what is
+/// sent doesn't matter. The running copy removes any stale socket file
+/// first: it holds the single-instance lock, so no other copy owns it.
+#[cfg(not(windows))]
+pub struct ShowSignal(std::os::unix::net::UnixListener);
+
+#[cfg(not(windows))]
+pub fn socket_path() -> std::path::PathBuf {
+    runtime_dir().join("rsfacetracking.sock")
+}
+
+#[cfg(not(windows))]
+impl ShowSignal {
+    /// The running copy's side: listen on `path`.
+    pub fn create(path: &std::path::Path) -> Option<ShowSignal> {
+        let _ = std::fs::remove_file(path);
+        match std::os::unix::net::UnixListener::bind(path) {
+            Ok(l) => Some(ShowSignal(l)),
+            Err(e) => {
+                tracing::warn!("show-window socket {}: {e}", path.display());
+                None
+            }
+        }
+    }
+
+    /// The second launch's side: knock on the running copy's socket. False
+    /// when nobody listens (yet).
+    pub fn notify(path: &std::path::Path) -> bool {
+        use std::io::Write;
+        std::os::unix::net::UnixStream::connect(path)
+            .and_then(|mut s| s.write_all(b"show\n"))
+            .is_ok()
+    }
+
+    /// Wake `ctl`'s window for every knock, on a thread of its own.
+    pub fn forward_to(self, ctl: std::sync::Arc<Control>) {
+        let _ = std::thread::Builder::new()
+            .name("show-window".into())
+            .spawn(move || {
+                for conn in self.0.incoming() {
+                    if conn.is_ok() {
+                        ctl.wake(Wake::Show);
+                    }
+                }
+            });
+    }
+}
+
 /// A second launch: ask the running copy to show its window (it may still
 /// be starting: try for a couple of seconds).
-#[cfg(windows)]
 pub fn show_running_window() -> bool {
     for _ in 0..40 {
-        if ShowSignal::notify(SHOW_EVENT) {
+        #[cfg(windows)]
+        let ok = ShowSignal::notify(SHOW_EVENT);
+        #[cfg(not(windows))]
+        let ok = ShowSignal::notify(&socket_path());
+        if ok {
             return true;
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    false
-}
-
-#[cfg(not(windows))]
-pub fn show_running_window() -> bool {
     false
 }
 
@@ -217,6 +285,57 @@ mod tests {
         c.wake(Wake::Show);
         c.wake(Wake::Quit);
         assert_eq!(*seen.lock().unwrap(), vec![Wake::Show, Wake::Quit]);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn linux_second_launch_knocks_on_the_running_copys_socket() {
+        let dir = std::env::temp_dir().join(format!("rsf-show-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("rsfacetracking.sock");
+        assert!(!ShowSignal::notify(&path), "nobody running yet");
+        // A stale socket file from a crashed copy is replaced.
+        std::fs::write(&path, b"stale").unwrap();
+        let ctl = Arc::new(Control::new());
+        let seen = Arc::new(Mutex::new(0u32));
+        let s = seen.clone();
+        ctl.set_waker(move |w| {
+            if w == Wake::Show {
+                *s.lock().unwrap() += 1;
+            }
+        });
+        ShowSignal::create(&path).expect("socket").forward_to(ctl);
+        assert!(ShowSignal::notify(&path));
+        assert!(ShowSignal::notify(&path));
+        for _ in 0..100 {
+            if *seen.lock().unwrap() >= 2 {
+                let _ = std::fs::remove_dir_all(&dir);
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        panic!("the window was never woken");
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn the_runtime_dir_is_xdg_runtime_dir_when_it_is_a_real_folder() {
+        use std::path::PathBuf;
+        let here = std::env::temp_dir();
+        let fallback = || PathBuf::from("/fallback");
+        assert_eq!(
+            runtime_dir_from(Some(here.clone().into_os_string()), fallback),
+            here
+        );
+        assert_eq!(runtime_dir_from(None, fallback), PathBuf::from("/fallback"));
+        assert_eq!(
+            runtime_dir_from(Some("relative/run".into()), fallback),
+            PathBuf::from("/fallback")
+        );
+        assert_eq!(
+            runtime_dir_from(Some("/no/such/dir/rsf".into()), fallback),
+            PathBuf::from("/fallback")
+        );
     }
 
     #[cfg(windows)]

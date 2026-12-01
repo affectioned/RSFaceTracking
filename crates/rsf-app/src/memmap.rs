@@ -3,9 +3,12 @@
 //! "VRCFT" output on). Opened read-only; never created by us, so the
 //! client never ends up writing into a block we made.
 
-use rsf_core::beyond::{Freshness, MIN_LEN};
+use rsf_core::beyond::Freshness;
+#[cfg(windows)]
+use rsf_core::beyond::MIN_LEN;
 
 /// Largest block we read (the 2026 layout is 72 bytes).
+#[cfg(windows)]
 const MAX_LEN: usize = 128;
 
 #[derive(Default)]

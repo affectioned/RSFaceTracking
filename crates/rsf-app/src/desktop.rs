@@ -139,6 +139,15 @@ impl Win {
             }
             None => builder = builder.with_inner_size(LogicalSize::new(WANT.0, WANT.1)),
         }
+        // Linux: the app id / window class desktops group windows by and
+        // find the icon of (a `rsfacetracking.desktop` file, if any).
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            use winit::platform::wayland::WindowBuilderExtWayland;
+            use winit::platform::x11::WindowBuilderExtX11;
+            builder = WindowBuilderExtWayland::with_name(builder, "rsfacetracking", "");
+            builder = WindowBuilderExtX11::with_name(builder, "rsfacetracking", "RSFaceTracking");
+        }
         let window = Arc::new(builder.build(elwt).context("creating the window")?);
         let surface = gpu.surface(window.clone())?;
         let caps = surface.get_capabilities(&gpu.adapter);
@@ -154,7 +163,10 @@ impl Win {
             view_formats: vec![],
             desired_maximum_frame_latency: 2,
         };
-        surface.configure(&gpu.device, &config);
+        {
+            let _q = gpu.queue_guard();
+            surface.configure(&gpu.device, &config);
+        }
         let ctx = egui::Context::default();
         crate::theme::install_style(&ctx);
         let state = egui_winit::State::new(
@@ -194,6 +206,7 @@ impl Win {
         if (s.width, s.height) != (self.config.width, self.config.height) {
             self.config.width = s.width;
             self.config.height = s.height;
+            let _q = self.gpu.queue_guard();
             self.surface.configure(&self.gpu.device, &self.config);
         }
     }
@@ -208,6 +221,7 @@ impl Win {
         let frame = match self.surface.get_current_texture() {
             Ok(f) => f,
             Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
+                let _q = self.gpu.queue_guard();
                 self.surface.configure(&self.gpu.device, &self.config);
                 return;
             }
@@ -230,7 +244,11 @@ impl Win {
             [self.config.width, self.config.height],
         );
         self.window.pre_present_notify();
-        frame.present();
+        {
+            // SteamVR may be using the queue for the dashboard right now.
+            let _q = self.gpu.queue_guard();
+            frame.present();
+        }
         self.frames += 1;
         if self.frames_since.elapsed() >= Duration::from_secs(5) {
             tracing::debug!(
@@ -265,9 +283,16 @@ pub fn run(
     gpu: Option<Arc<Gpu>>,
     open_now: bool,
 ) -> Result<()> {
-    let event_loop = EventLoopBuilder::<Wake>::with_user_event()
-        .build()
-        .context("creating the event loop")?;
+    let event_loop = match EventLoopBuilder::<Wake>::with_user_event().build() {
+        Ok(l) => l,
+        // Linux without X11 or Wayland (a service, ssh): the bridge and the
+        // dashboard tab don't need a window.
+        Err(e) if cfg!(not(windows)) => {
+            warn!("no window system ({e}); running without a window");
+            return run_windowless(&ctl);
+        }
+        Err(e) => return Err(e).context("creating the event loop"),
+    };
     let proxy = Mutex::new(event_loop.create_proxy());
     ctl.set_waker(move |w| {
         if let Ok(p) = proxy.lock() {
@@ -283,6 +308,12 @@ pub fn run(
                     Some(w) => {
                         w.window.set_minimized(false);
                         w.window.focus_window();
+                        // Wayland won't let a window raise itself: flag it
+                        // (the desktop highlights it) as well.
+                        #[cfg(not(windows))]
+                        w.window.request_user_attention(Some(
+                            winit::window::UserAttentionType::Informational,
+                        ));
                         w.window.request_redraw();
                     }
                     None => open(&mut win, elwt, &gpu),
@@ -340,6 +371,27 @@ pub fn run(
         .context("running the event loop")
 }
 
+/// No window system: wait, without a window, until told to quit (SteamVR
+/// quit, or "Restart now"). The bridge and the dashboard tab run as usual.
+#[cfg(not(windows))]
+fn run_windowless(ctl: &Control) -> Result<()> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    ctl.set_waker(move |w| {
+        let _ = tx.send(w);
+    });
+    while let Ok(w) = rx.recv() {
+        if w == Wake::Quit {
+            break;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn run_windowless(_ctl: &Control) -> Result<()> {
+    Ok(())
+}
+
 fn open<T>(win: &mut Option<Win>, elwt: &EventLoopWindowTarget<T>, gpu: &Option<Arc<Gpu>>) {
     let Some(gpu) = gpu else {
         return warn!("no window: no GPU");
@@ -374,6 +426,21 @@ mod tests {
         // A second monitor's offset work area (taskbar on top).
         let (_, (x, y)) = fit_in(WANT, (-1920.0, 40.0, 1920.0, 1040.0));
         assert!(x >= -1920.0 && y >= 40.0);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn without_a_window_system_the_app_waits_for_quit() {
+        let ctl = Arc::new(Control::new());
+        let c = ctl.clone();
+        let t = std::thread::spawn(move || run_windowless(&c));
+        // Until it has listened (set its waker), a wake goes nowhere: repeat.
+        while !t.is_finished() {
+            ctl.wake(Wake::Show); // nothing to show: ignored
+            ctl.wake(Wake::Quit);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(t.join().unwrap().is_ok());
     }
 
     #[test]

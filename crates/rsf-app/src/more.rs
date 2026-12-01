@@ -69,8 +69,12 @@ pub struct More {
 
 impl More {
     pub fn new(s: &Sources) -> More {
+        // Windows only: Virtual Desktop (shared memory), HTC's, PSVR2
+        // Toolkit's and Varjo's DLLs. Shown as "Windows only" elsewhere;
+        // never started on Linux, whatever a copied settings file says.
+        let win = cfg!(windows);
         let mut v: Vec<(Source, Box<dyn Poll>)> = Vec::new();
-        if s.virtual_desktop {
+        if win && s.virtual_desktop {
             v.push((
                 Source::VirtualDesktop,
                 Box::new(crate::quest_io::VirtualDesktop::new()),
@@ -88,13 +92,13 @@ impl More {
         if s.pico {
             v.push((Source::Pico, Box::new(crate::pico_io::PicoIo::new())));
         }
-        if s.sranipal {
+        if win && s.sranipal {
             v.push((
                 Source::SRanipal,
                 Box::new(crate::sranipal_io::SRanipal::new(path(&s.sranipal_dll))),
             ));
         }
-        if s.vive_streaming {
+        if win && s.vive_streaming {
             v.push((
                 Source::ViveStreaming,
                 Box::new(crate::vivestreaming_io::ViveStreaming::new(path(
@@ -102,7 +106,7 @@ impl More {
                 ))),
             ));
         }
-        if s.psvr2 {
+        if win && s.psvr2 {
             v.push((Source::Psvr2, Box::new(crate::psvr2_io::Psvr2::new())));
         }
         if s.brokeneye {
@@ -111,7 +115,7 @@ impl More {
                 Box::new(crate::brokeneye_io::BrokenEyeIo::new(s.brokeneye_port)),
             ));
         }
-        if s.varjo {
+        if win && s.varjo {
             v.push((
                 Source::Varjo,
                 Box::new(crate::varjo_io::Varjo::new(path(&s.varjo_dll))),

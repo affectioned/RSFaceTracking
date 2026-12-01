@@ -115,6 +115,10 @@ impl PicoIo {
 /// PICO Connect's (or Business Streaming 2.x's) settings file, if present,
 /// and what it says. Read only.
 fn read_setup() -> Option<(String, ConnectSetup)> {
+    // PICO Connect and Business Streaming only exist on Windows.
+    if !cfg!(windows) {
+        return None;
+    }
     let appdata = PathBuf::from(std::env::var_os("APPDATA")?);
     for app in ["PICO Connect", "Business Streaming"] {
         let path = appdata.join(app).join("settings.json");

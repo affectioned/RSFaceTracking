@@ -70,10 +70,11 @@ impl OpenVrFns {
         #[cfg(not(any(target_os = "windows", target_os = "linux")))]
         let lib_name = "openvr_api";
 
-        // 1. Bundled next to the exe / on the DLL search path.
-        // 2. The installed SteamVR runtime, located the way OpenVR itself
-        //    does it: %LOCALAPPDATA%\openvr\openvrpaths.vrpath → "runtime".
-        let lib = match unsafe { Library::new(lib_name) } {
+        // 1. (Linux) bundled next to the exe: dlopen doesn't look there.
+        // 2. On the system's library search path (Windows: next to the exe).
+        // 3. The installed SteamVR runtime, located the way OpenVR itself
+        //    does it: openvrpaths.vrpath → "runtime".
+        let lib = match open_library(lib_name) {
             Ok(l) => l,
             Err(first) => {
                 let candidates = runtime_dirs().into_iter().map(|d| runtime_dll(&d));
@@ -117,19 +118,67 @@ impl OpenVrFns {
     }
 }
 
+/// Load the OpenVR client library by name; off Windows also from the
+/// exe's own folder first (the Linux tarball ships `libopenvr_api.so`
+/// there, and dlopen doesn't search the exe's folder).
+fn open_library(name: &str) -> Result<Library, libloading::Error> {
+    #[cfg(not(windows))]
+    if let Some(p) = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|d| d.join(name)))
+        .filter(|p| p.exists())
+    {
+        // SAFETY: loading OpenVR's own client library.
+        if let Ok(l) = unsafe { Library::new(&p) } {
+            tracing::info!("loaded {} next to the exe", p.display());
+            return Ok(l);
+        }
+    }
+    // SAFETY: as above.
+    unsafe { Library::new(name) }
+}
+
+/// Where OpenVR keeps `openvrpaths.vrpath`: `%LOCALAPPDATA%\openvr`
+/// (Windows), `$XDG_CONFIG_HOME/openvr` or `~/.config/openvr` (Linux),
+/// then the older `~/.openvr`.
+fn vrpath_files() -> Vec<std::path::PathBuf> {
+    use std::path::PathBuf;
+    let env = |k: &str| {
+        std::env::var_os(k)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
+    #[cfg(windows)]
+    let dirs = vec![env("LOCALAPPDATA").map(|b| b.join("openvr"))];
+    #[cfg(not(windows))]
+    let dirs = vec![
+        env("XDG_CONFIG_HOME").map(|b| b.join("openvr")),
+        env("HOME").map(|h| h.join(".config").join("openvr")),
+        env("HOME").map(|h| h.join(".openvr")),
+    ];
+    dirs.into_iter()
+        .flatten()
+        .map(|d| d.join("openvrpaths.vrpath"))
+        .collect()
+}
+
 /// Runtime roots listed in `openvrpaths.vrpath` (SteamVR's own path
 /// registry), first entry first.
 fn runtime_dirs() -> Vec<std::path::PathBuf> {
-    #[cfg(windows)]
-    let base = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from);
-    #[cfg(not(windows))]
-    let base = std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config"));
-    let Some(file) = base.map(|b| b.join("openvr").join("openvrpaths.vrpath")) else {
-        return Vec::new();
-    };
-    std::fs::read_to_string(file)
-        .map(|t| parse_runtime_paths(&t))
-        .unwrap_or_default()
+    vrpath_files()
+        .into_iter()
+        .filter_map(|f| std::fs::read_to_string(f).ok())
+        .flat_map(|t| parse_runtime_paths(&t))
+        .collect()
+}
+
+/// SteamVR's extension answer: names separated by spaces, nul-terminated.
+pub fn parse_extension_list(buf: &[u8]) -> Vec<String> {
+    let end = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
+    String::from_utf8_lossy(&buf[..end])
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect()
 }
 
 fn runtime_dll(root: &std::path::Path) -> std::path::PathBuf {
@@ -157,7 +206,7 @@ fn parse_runtime_paths(json: &str) -> Vec<std::path::PathBuf> {
         .split('"')
         .skip(1)
         .step_by(2)
-        .map(|s| std::path::PathBuf::from(s.replace("\\\\", "\\")))
+        .map(|s| std::path::PathBuf::from(s.replace("\\\\", "\\").replace(r"\/", "/")))
         .collect()
 }
 
@@ -326,6 +375,40 @@ impl<'a> Compositor<'a> {
             ((*self.table).GetLastPoseForTrackedDeviceIndex)(index, &mut render, &mut game)
         };
         (r == 0 && render.bPoseIsValid).then_some(render.mDeviceToAbsoluteTracking)
+    }
+
+    /// Instance extensions SteamVR needs on the app's `VkInstance`.
+    pub fn vulkan_instance_extensions(&self) -> Vec<String> {
+        // SAFETY: IVRCompositor slot 41: a size query, then a buffer of
+        // the size it asked for.
+        let f = unsafe { (*self.table).GetVulkanInstanceExtensionsRequired };
+        let n = unsafe { f(std::ptr::null_mut(), 0) };
+        if n == 0 {
+            return Vec::new();
+        }
+        let mut buf = vec![0u8; n as usize];
+        unsafe { f(buf.as_mut_ptr().cast(), n) };
+        parse_extension_list(&buf)
+    }
+
+    /// Device extensions SteamVR needs on a `VkDevice` made from
+    /// `physical_device`.
+    ///
+    /// # Safety
+    /// `physical_device` must be a live `VkPhysicalDevice` handle.
+    pub unsafe fn vulkan_device_extensions(
+        &self,
+        physical_device: *mut std::os::raw::c_void,
+    ) -> Vec<String> {
+        // SAFETY: IVRCompositor slot 42, same two steps.
+        let f = unsafe { (*self.table).GetVulkanDeviceExtensionsRequired };
+        let n = unsafe { f(physical_device, std::ptr::null_mut(), 0) };
+        if n == 0 {
+            return Vec::new();
+        }
+        let mut buf = vec![0u8; n as usize];
+        unsafe { f(physical_device, buf.as_mut_ptr().cast(), n) };
+        parse_extension_list(&buf)
     }
 
     /// The last `n` frames (newest first), at most 128.
@@ -777,10 +860,61 @@ impl<'a> Overlay<'a> {
         check(r, "SetOverlayTexture (D3D12)")
     }
 
+    /// Submit a Vulkan image to the overlay (Linux).
+    ///
+    /// # Safety
+    /// Every handle in `img` must be live and belong together (image made
+    /// on `device`, `queue` from `device`, `instance` the device's
+    /// instance); the image must be in `TRANSFER_SRC_OPTIMAL`, created
+    /// with `TRANSFER_SRC | SAMPLED` usage, and all rendering to it
+    /// already submitted to `queue`. The runtime may use `queue` and read
+    /// the image during this call.
+    pub unsafe fn set_texture_vulkan(
+        &self,
+        handle: VROverlayHandle_t,
+        img: &VulkanImage,
+    ) -> Result<(), OpenVrError> {
+        let data = sys::VRVulkanTextureData_t {
+            m_nImage: img.image,
+            m_pDevice: img.device,
+            m_pPhysicalDevice: img.physical_device,
+            m_pInstance: img.instance,
+            m_pQueue: img.queue,
+            m_nQueueFamilyIndex: img.queue_family_index,
+            m_nWidth: img.width,
+            m_nHeight: img.height,
+            m_nFormat: img.format,
+            m_nSampleCount: 1,
+        };
+        let tex = Texture_t {
+            handle: &data as *const _ as *mut std::os::raw::c_void,
+            eType: sys::ETextureType_Vulkan,
+            eColorSpace: sys::EColorSpace_Auto,
+        };
+        let r = (self.table().SetOverlayTexture)(handle, &tex);
+        check(r, "SetOverlayTexture (Vulkan)")
+    }
+
     pub fn clear_texture(&self, handle: VROverlayHandle_t) -> Result<(), OpenVrError> {
         let r = unsafe { (self.table().ClearOverlayTexture)(handle) };
         check(r, "ClearOverlayTexture")
     }
+}
+
+/// A Vulkan image for [`Overlay::set_texture_vulkan`]: raw handles
+/// (`VkImage` as u64, dispatchable handles as pointers), size and
+/// `VkFormat` as its number.
+#[derive(Copy, Clone, Debug)]
+pub struct VulkanImage {
+    pub image: u64,
+    pub device: *mut std::os::raw::c_void,
+    pub physical_device: *mut std::os::raw::c_void,
+    pub instance: *mut std::os::raw::c_void,
+    pub queue: *mut std::os::raw::c_void,
+    pub queue_family_index: u32,
+    pub width: u32,
+    pub height: u32,
+    pub format: u32,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -904,6 +1038,20 @@ impl<'a> System<'a> {
         }
         let span = r - l;
         (w > 0 && span.is_finite() && span > 0.1).then(|| w as f32 / span)
+    }
+
+    /// The `VkPhysicalDevice` handle the headset is attached to (so a
+    /// Vulkan app on a multi-GPU machine renders on the right GPU), if
+    /// SteamVR says.
+    ///
+    /// # Safety
+    /// `instance` must be a live `VkInstance` handle.
+    pub unsafe fn vulkan_output_device(&self, instance: *mut std::os::raw::c_void) -> Option<u64> {
+        let mut dev = 0u64;
+        // SAFETY: IVRSystem_022 slot 8 (pinned in sys.rs); `dev` is a
+        // valid out-pointer, `instance` a live VkInstance.
+        unsafe { (self.table().GetOutputDevice)(&mut dev, sys::ETextureType_Vulkan, instance) };
+        (dev != 0).then_some(dev)
     }
 
     /// Headset refresh rate (Hz), if the HMD reports it.
@@ -1540,6 +1688,25 @@ mod tests {
             )]
         );
         assert!(parse_runtime_paths("{}").is_empty());
+    }
+
+    #[test]
+    fn parses_linux_vrpath_and_extension_lists() {
+        let json =
+            r#"{ "runtime" : [ "/home/u/.local/share/Steam/steamapps/common/SteamVR", "/a\/b" ] }"#;
+        let p = parse_runtime_paths(json);
+        assert_eq!(p.len(), 2);
+        assert_eq!(
+            p[0],
+            std::path::PathBuf::from("/home/u/.local/share/Steam/steamapps/common/SteamVR")
+        );
+        assert_eq!(p[1], std::path::PathBuf::from("/a/b"));
+        assert_eq!(
+            parse_extension_list(b"VK_KHR_external_memory VK_KHR_external_memory_fd junk"),
+            vec!["VK_KHR_external_memory", "VK_KHR_external_memory_fd"]
+        );
+        assert!(parse_extension_list(b" ").is_empty());
+        assert!(parse_extension_list(b"").is_empty());
     }
 
     #[test]

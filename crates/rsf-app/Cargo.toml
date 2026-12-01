@@ -54,3 +54,14 @@ windows = { workspace = true, features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[target.'cfg(not(windows))'.dependencies]
+# Linux: one Vulkan device for the window and SteamVR, made by hand so
+# SteamVR's required extensions can be enabled (src/gpu_vulkan.rs).
+wgpu-hal = { version = "0.19", features = ["vulkan"] }
+ash = "0.37"
+# The updater on Linux: HTTPS to GitHub (rustls + the bundled Mozilla roots,
+# nothing from the system TLS stack) and a pure-Rust SHA-256. Windows uses
+# WinHTTP and CNG instead, and builds none of this.
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+sha2 = "0.10"

@@ -6,7 +6,8 @@
 //!   sends us `/avatar/change` and avatar parameters (AFK) without anyone
 //!   fighting over port 9001.
 //! - Without OSCQuery, falls back to the newest avatar config file VRChat
-//!   wrote in `LocalLow\VRChat\VRChat\OSC`.
+//!   wrote in `LocalLow\VRChat\VRChat\OSC` (Linux: the same folder inside
+//!   VRChat's Proton prefix, `compatdata/438100`).
 
 pub mod parse;
 
@@ -222,8 +223,82 @@ impl OscQuery {
     }
 }
 
-/// `%LOCALAPPDATA%Low\VRChat\VRChat\OSC`.
+/// `%LOCALAPPDATA%Low\VRChat\VRChat\OSC`; on Linux the same folder in
+/// VRChat's Proton prefix, in whichever Steam library has it.
 pub fn config_dir() -> Option<PathBuf> {
+    #[cfg(not(windows))]
+    return linux_config_dir();
+    #[cfg(windows)]
+    windows_config_dir()
+}
+
+/// VRChat's Steam app id, which names its Proton prefix.
+#[cfg(any(not(windows), test))]
+const VRCHAT_APP_ID: &str = "438100";
+
+/// Where the OSC folder is inside the Steam library at `library`.
+#[cfg(any(not(windows), test))]
+fn proton_osc_dir(library: &Path) -> PathBuf {
+    library
+        .join("steamapps")
+        .join("compatdata")
+        .join(VRCHAT_APP_ID)
+        .join("pfx")
+        .join("drive_c")
+        .join("users")
+        .join("steamuser")
+        .join("AppData")
+        .join("LocalLow")
+        .join("VRChat")
+        .join("VRChat")
+        .join("OSC")
+}
+
+/// The `"path"` values of a `libraryfolders.vdf` (other drives' Steam
+/// libraries).
+#[cfg(any(not(windows), test))]
+fn library_paths(vdf: &str) -> Vec<PathBuf> {
+    vdf.lines()
+        .filter_map(|l| {
+            let mut q = l.split('"').skip(1).step_by(2);
+            (q.next()? == "path").then(|| q.next().map(|p| p.replace("\\\\", "\\")))?
+        })
+        .map(PathBuf::from)
+        .collect()
+}
+
+#[cfg(not(windows))]
+fn linux_config_dir() -> Option<PathBuf> {
+    let env = |k: &str| {
+        std::env::var_os(k)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+    };
+    let home = env("HOME");
+    // Steam's own folder: native, the usual symlinks, and Flatpak.
+    let mut roots: Vec<PathBuf> = Vec::new();
+    roots.extend(env("XDG_DATA_HOME").map(|d| d.join("Steam")));
+    if let Some(h) = &home {
+        roots.push(h.join(".local/share/Steam"));
+        roots.push(h.join(".steam/steam"));
+        roots.push(h.join(".steam/root"));
+        roots.push(h.join(".var/app/com.valvesoftware.Steam/.local/share/Steam"));
+    }
+    // Games on other drives: the libraries Steam lists.
+    let more: Vec<PathBuf> = roots
+        .iter()
+        .filter_map(|r| std::fs::read_to_string(r.join("steamapps/libraryfolders.vdf")).ok())
+        .flat_map(|t| library_paths(&t))
+        .collect();
+    roots
+        .into_iter()
+        .chain(more)
+        .map(|r| proton_osc_dir(&r))
+        .find(|d| d.is_dir())
+}
+
+#[cfg(windows)]
+fn windows_config_dir() -> Option<PathBuf> {
     let local = std::env::var_os("LOCALAPPDATA")?;
     let low = PathBuf::from(local)
         .parent()?
@@ -267,6 +342,21 @@ pub fn config_avatar(dir: &Path, id: Option<&str>) -> Option<Avatar> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vrchats_proton_prefix_and_steam_libraries_are_found() {
+        let p = proton_osc_dir(Path::new("/home/u/.local/share/Steam"));
+        assert!(p.ends_with("steamapps/compatdata/438100/pfx/drive_c/users/steamuser/AppData/LocalLow/VRChat/VRChat/OSC"));
+        let vdf = "\"libraryfolders\"\n{\n\t\"0\"\n\t{\n\t\t\"path\"\t\t\"/home/u/.local/share/Steam\"\n\t\t\"label\"\t\t\"\"\n\t}\n\t\"1\"\n\t{\n\t\t\"path\"\t\t\"/mnt/games/SteamLibrary\"\n\t\t\"apps\"\n\t\t{\n\t\t\t\"438100\"\t\t\"123\"\n\t\t}\n\t}\n}\n";
+        assert_eq!(
+            library_paths(vdf),
+            vec![
+                PathBuf::from("/home/u/.local/share/Steam"),
+                PathBuf::from("/mnt/games/SteamLibrary")
+            ]
+        );
+        assert!(library_paths("nothing here").is_empty());
+    }
 
     #[test]
     fn our_oscquery_host_answers_over_http() {
