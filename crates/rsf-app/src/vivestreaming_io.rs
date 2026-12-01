@@ -491,7 +491,8 @@ mod imp {
     }
 }
 
-#[cfg(test)]
+// The vendor DLLs these load are Windows-only; so are the tests.
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
     use crate::sranipal_io::tests::TempDir;
