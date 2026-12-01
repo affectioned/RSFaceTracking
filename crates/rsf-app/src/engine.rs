@@ -271,7 +271,8 @@ fn run(settings: Settings, status: Shared, stop: Arc<AtomicBool>) {
             st.mode = bridge.plan().map(|p| p.mode());
             st.driven = bridge.plan().map(|p| p.driven()).unwrap_or(0);
             st.afk = bridge.afk;
-            st.tracking = bridge.tracking.clone();
+            // What VRChat gets: after eye and face smoothing.
+            st.tracking = bridge.calm.clone();
             st.problems = problems.clone();
             st.notes = notes.clone();
             st.face = live.is_some() && face_at.is_some_and(|t| now - t < 3.0);

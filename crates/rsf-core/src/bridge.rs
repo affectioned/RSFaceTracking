@@ -84,6 +84,9 @@ pub struct Bridge {
     pub smoother: crate::smooth::EyeSmoother,
     /// The same for the face expressions.
     pub face_smoother: crate::smooth::FaceSmoother,
+    /// The smoothed tracking of the last tick: what VRChat gets (the
+    /// window's preview shows this, so the smoothing settings are visible).
+    pub calm: Tracking,
 }
 
 impl std::fmt::Debug for Plan {
@@ -145,6 +148,9 @@ impl Bridge {
             }
             self.source = None;
         }
+        // Smoothed every tick, avatar or not, so the preview shows it.
+        let calm = self.smoother.apply(&self.tracking, now);
+        self.calm = self.face_smoother.apply(&calm, now);
         let Some(plan) = self.plan.as_mut() else {
             return Vec::new();
         };
@@ -152,15 +158,34 @@ impl Bridge {
         if self.afk {
             return plan.frame(&Tracking::default(), &mut self.pupils);
         }
-        let calm = self.smoother.apply(&self.tracking, now);
-        let calm = self.face_smoother.apply(&calm, now);
-        plan.frame(&calm, &mut self.pupils)
+        plan.frame(&self.calm, &mut self.pupils)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_preview_shows_smoothed_values_even_without_an_avatar() {
+        let mut b = Bridge {
+            face_smoother: crate::smooth::FaceSmoother::new(crate::smooth::Smoothing::Heavy),
+            ..Default::default()
+        };
+        let jaw = crate::tracking::SHAPE_NAMES
+            .iter()
+            .position(|n| *n == "JawOpen")
+            .unwrap();
+        b.tick(0.0);
+        b.tracking.shapes[jaw] = 1.0;
+        assert!(b.tick(0.01).is_empty(), "no avatar, nothing sent");
+        assert!(
+            b.calm.shapes[jaw] > 0.0 && b.calm.shapes[jaw] < 1.0,
+            "smoothed: {}",
+            b.calm.shapes[jaw]
+        );
+        assert_eq!(b.tracking.shapes[jaw], 1.0, "raw input untouched");
+    }
     use crate::avatar::{AvatarParam, ParamType};
     use rsf_osc::Arg;
 
