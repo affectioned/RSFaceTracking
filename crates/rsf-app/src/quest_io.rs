@@ -136,7 +136,7 @@ impl VirtualDesktop {
     pub fn problem(&self) -> Option<String> {
         self.error
             .as_ref()
-            .map(|e| format!("Virtual Desktop: can't read its tracking data ({e})"))
+            .map(|e| format!("Can't read its tracking data ({e})"))
     }
 
     /// What to do next while no data arrives.
@@ -390,7 +390,7 @@ impl Alvr {
              tracking\", and allow eye and face tracking on the headset"
                 .into()
         } else {
-            "In ALVR's dashboard, Headset > Face tracking: turn it on with the \
+            "In ALVR's dashboard, Headset › Face tracking: turn it on with the \
              \"VRCFaceTracking\" sink, then connect the headset"
                 .into()
         })

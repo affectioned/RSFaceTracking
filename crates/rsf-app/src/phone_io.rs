@@ -169,7 +169,7 @@ impl IFacialMocapIo {
         let port = self.port()?;
         waiting(&self.rx, self.rx.live(self.now), |ip| {
             format!(
-                "In iFacialMocap: Settings > Destination IP address > {ip}, then open the tracking screen (UDP {port})."
+                "In iFacialMocap (same Wi-Fi as this PC): Settings › Destination IP address › {ip}, then open the tracking screen (UDP {port})."
             )
         })
     }
@@ -213,7 +213,7 @@ impl LiveLinkIo {
         let port = self.port()?;
         waiting(&self.rx, self.rx.live(self.now), |ip| {
             format!(
-                "In Live Link Face: Settings > Live Link > Targets > add {ip}:{port}; Capture Mode: ARKit; tap LIVE."
+                "In Live Link Face (same Wi-Fi as this PC): Settings › Live Link › Targets › add {ip}:{port}; Capture Mode: ARKit; tap LIVE."
             )
         })
     }
@@ -308,7 +308,7 @@ impl VmcIo {
         let port = self.port()?;
         waiting(&self.rx, self.rx.live(self.now), |_| {
             format!(
-                "Send VMC from your webcam tracker (e.g. VSeeFace: Settings > General > OSC/VMC sender, 127.0.0.1 port {port}, with perfect sync blendshapes)."
+                "Send VMC from your webcam tracker (e.g. VSeeFace: Settings › General › OSC/VMC sender, 127.0.0.1 port {port}, with perfect sync blendshapes)."
             )
         })
     }

@@ -651,7 +651,6 @@ fn sources_page(ui: &mut egui::Ui, s: &mut Settings, st: &Status) {
             let r = ui.checkbox(&mut s.sources.live_link_face, "Live Link Face");
             track(ui, "Live Link Face", r);
             state(ui, Source::LiveLinkFace);
-            note(ui, "Same Wi-Fi as this PC. iFacialMocap: Settings › Destination IP address › this PC. Live Link Face: Settings › Live Link › add this PC, ARKit mode, tap LIVE.");
         });
         card(&mut c[1], icons::CAMERA, "Android and webcam", |ui| {
             let r = ui.checkbox(&mut s.sources.meowface, "MeowFace (Android)");
@@ -660,7 +659,6 @@ fn sources_page(ui: &mut egui::Ui, s: &mut Settings, st: &Status) {
             let r = ui.checkbox(&mut s.sources.vmc, "Webcam: VSeeFace and other VMC apps");
             track(ui, "VMC", r);
             state(ui, Source::Vmc);
-            note(ui, "MeowFace: enter this PC's IP in the app. Webcam: send VMC with ARKit perfect-sync blendshapes to 127.0.0.1, port 39539.");
         });
     });
 }
