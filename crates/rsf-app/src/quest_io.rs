@@ -527,7 +527,9 @@ mod tests {
         let mut t = Tracking::default();
         a.poll(&mut t, 0.0);
         let p = a.problem().expect("port taken");
-        assert!(p.contains(&port.to_string()) && p.contains("VRCFaceTracking"));
+        // Names the holder where the system tells us (Linux: this test
+        // itself), else hints at VRCFaceTracking / Babble.
+        assert!(p.contains(&port.to_string()) && p.contains("taken"), "{p}");
         assert_eq!(a.hint(), None, "the problem says it all");
         drop(holder);
         a.poll(&mut t, 1.0);
