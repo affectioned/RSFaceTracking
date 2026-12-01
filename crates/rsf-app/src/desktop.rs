@@ -283,6 +283,14 @@ pub fn run(
     gpu: Option<Arc<Gpu>>,
     open_now: bool,
 ) -> Result<()> {
+    // SteamOS's gamescope session (a Steam Frame running SteamVR itself, a
+    // Steam Deck in game mode) turns every window into its own dashboard
+    // tab, so the window showed up as a second RSFaceTracking tab next to
+    // the real one (owner, Steam Frame). The dashboard tab is the UI there.
+    if cfg!(not(windows)) && in_gamescope(|k| std::env::var(k).ok()) {
+        info!("gamescope session: no desktop window, the SteamVR dashboard tab is the UI");
+        return run_windowless(&ctl);
+    }
     let event_loop = match EventLoopBuilder::<Wake>::with_user_event().build() {
         Ok(l) => l,
         // Linux without X11 or Wayland (a service, ssh): the bridge and the
@@ -369,6 +377,39 @@ pub fn run(
             }
         })
         .context("running the event loop")
+}
+
+/// Running inside SteamOS's gamescope session (XDG_CURRENT_DESKTOP or
+/// GAMESCOPE_WAYLAND_DISPLAY say so).
+fn in_gamescope(env: impl Fn(&str) -> Option<String>) -> bool {
+    env("XDG_CURRENT_DESKTOP").is_some_and(|d| d.eq_ignore_ascii_case("gamescope"))
+        || env("GAMESCOPE_WAYLAND_DISPLAY").is_some_and(|d| !d.is_empty())
+}
+
+#[cfg(test)]
+mod gamescope_tests {
+    #[test]
+    fn spots_the_gamescope_session() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |k: &str| {
+                pairs
+                    .iter()
+                    .find(|(n, _)| *n == k)
+                    .map(|(_, v)| v.to_string())
+            }
+        };
+        // What a Steam Frame's SteamVR gave RSFaceTracking (2026-12-01).
+        assert!(super::in_gamescope(env(&[
+            ("XDG_CURRENT_DESKTOP", "gamescope"),
+            ("GAMESCOPE_WAYLAND_DISPLAY", "gamescope-0")
+        ])));
+        assert!(super::in_gamescope(env(&[(
+            "GAMESCOPE_WAYLAND_DISPLAY",
+            "gamescope-0"
+        )])));
+        assert!(!super::in_gamescope(env(&[("XDG_CURRENT_DESKTOP", "KDE")])));
+        assert!(!super::in_gamescope(env(&[])));
+    }
 }
 
 /// No window system: wait, without a window, until told to quit (SteamVR

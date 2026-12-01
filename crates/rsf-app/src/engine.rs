@@ -44,9 +44,7 @@ fn bind(port: u16, what: &str, problems: &mut Vec<String>) -> Option<UdpSocket> 
         }
         Err(e) => {
             warn!("{what}: binding UDP {port}: {e}");
-            problems.push(format!(
-                "{what}: port {port} is taken (is VRCFaceTracking still running?)"
-            ));
+            problems.push(crate::porttaken::message(what, port));
             None
         }
     }

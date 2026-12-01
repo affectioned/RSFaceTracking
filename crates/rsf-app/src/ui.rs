@@ -410,10 +410,11 @@ fn status_page(ui: &mut egui::Ui, st: &Status) {
                     note(ui, "Start Babble (Steam Frame) or the Bigscreen eye-tracking app with its VRCFaceTracking output on.");
                 }
             }
+            // Wrapped: a long one ran into the VRChat card next to it.
             for p in &st.problems {
-                ui.horizontal(|ui| {
+                ui.horizontal_top(|ui| {
                     ui.add(icon(icons::ALERT, 16.0, DANGER));
-                    ui.label(RichText::new(p).size(SIZE_BODY).color(DANGER));
+                    ui.add(egui::Label::new(RichText::new(p).size(SIZE_BODY).color(DANGER)).wrap(true));
                 });
             }
         });

@@ -50,6 +50,13 @@ pub enum Os {
     Linux,
 }
 
+/// ELF e_machine of this build's CPU.
+const ELF_MACHINE: u8 = if cfg!(target_arch = "aarch64") {
+    0xB7
+} else {
+    0x3E
+};
+
 /// What this build runs on (and so which release asset it updates from).
 pub const THIS_OS: Os = if cfg!(windows) {
     Os::Windows
@@ -62,6 +69,8 @@ impl Os {
     pub fn program_suffix(self) -> &'static str {
         match self {
             Os::Windows => "-windows-x64.exe",
+            // ARM Linux (the Steam Frame) has its own build.
+            Os::Linux if cfg!(target_arch = "aarch64") => "-linux-arm64",
             Os::Linux => "-linux-x64",
         }
     }
@@ -70,7 +79,10 @@ impl Os {
     pub fn is_program(self, bytes: &[u8]) -> bool {
         match self {
             Os::Windows => bytes.starts_with(b"MZ"),
-            Os::Linux => bytes.starts_with(b"\x7fELF"),
+            // ELF, built for this CPU: e_machine (byte 18) is 0xB7 for
+            // aarch64, 0x3E for x86-64. Swapping in the other one would
+            // leave a program that can't start.
+            Os::Linux => bytes.starts_with(b"\x7fELF") && bytes.get(18) == Some(&ELF_MACHINE),
         }
     }
 }
@@ -1245,7 +1257,18 @@ mod tests {
     fn programs_are_told_apart_by_their_header() {
         assert!(Os::Windows.is_program(b"MZ\x90\0"));
         assert!(!Os::Windows.is_program(b"\x7fELF\x02"));
-        assert!(Os::Linux.is_program(b"\x7fELF\x02\x01"));
+        let elf = |machine: u8| {
+            let mut h = b"\x7fELF\x02\x01".to_vec();
+            h.resize(20, 0);
+            h[18] = machine;
+            h
+        };
+        assert!(Os::Linux.is_program(&elf(ELF_MACHINE)));
+        let other = if ELF_MACHINE == 0xB7 { 0x3E } else { 0xB7 };
+        assert!(
+            !Os::Linux.is_program(&elf(other)),
+            "an ELF for the other CPU"
+        );
         assert!(!Os::Linux.is_program(b"MZ\x90\0"));
         assert!(!Os::Linux.is_program(b"<html>"));
     }
@@ -1275,6 +1298,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let mut elf = b"\x7fELF".to_vec();
         elf.extend((0..100_000u32).map(|i| (i % 241) as u8));
+        elf[18] = ELF_MACHINE;
         let hex: String = sha256(&elf)
             .unwrap()
             .iter()

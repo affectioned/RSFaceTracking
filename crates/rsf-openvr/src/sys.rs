@@ -430,7 +430,13 @@ pub struct IVRSystemFnTable {
 
 /// VREvent_t. Only the header is read; `data` is the 48-byte union
 /// (largest member: VREvent_Reserved_t), 8-aligned, so 64 bytes total.
-#[repr(C)]
+/// openvr.h packs this with pack(4) on Linux/macOS ("originally defined
+/// mis-packed on Linux, preserved for compatibility") and naturally on
+/// Windows; reading it with the Windows layout on Linux shifted every
+/// field after the first u64/double (laser clicks went nowhere on a
+/// Steam Frame).
+#[cfg_attr(windows, repr(C))]
+#[cfg_attr(not(windows), repr(C, packed(4)))]
 #[derive(Copy, Clone, Debug, Default)]
 pub struct VREvent_t {
     pub eventType: u32,
@@ -464,8 +470,11 @@ const _: () = {
     assert!(std::mem::offset_of!(IVRSystemFnTable, PollNextEvent) == 29 * P);
     assert!(std::mem::offset_of!(IVRSystemFnTable, TriggerHapticPulse) == 35 * P);
     assert!(std::mem::offset_of!(IVRSystemFnTable, AcknowledgeQuit_Exiting) == 43 * P);
-    assert!(std::mem::offset_of!(VREvent_t, data) == 16);
-    assert!(std::mem::size_of::<VREvent_t>() == 64);
+    // 12-byte header, then the 48-byte union: aligned to 8 on Windows,
+    // pack(4) on Linux.
+    assert!(std::mem::offset_of!(VREvent_t, data) == if cfg!(windows) { 16 } else { 12 });
+    assert!(std::mem::size_of::<VREvent_t>() == if cfg!(windows) { 64 } else { 60 });
+    assert!(std::mem::size_of::<VRControllerState_t>() == if cfg!(windows) { 64 } else { 60 });
 };
 
 // ---------------------------------------------------------------------------
@@ -528,7 +537,13 @@ pub struct HmdVector2_t {
 /// Natural (8-byte) packing on Windows — the header only forces
 /// pack(4) on Linux/macOS — so there's a 4-byte hole after
 /// unPacketNum and the struct is 64 bytes.
-#[repr(C)]
+/// openvr.h packs this with pack(4) on Linux/macOS ("originally defined
+/// mis-packed on Linux, preserved for compatibility") and naturally on
+/// Windows; reading it with the Windows layout on Linux shifted every
+/// field after the first u64/double (laser clicks went nowhere on a
+/// Steam Frame).
+#[cfg_attr(windows, repr(C))]
+#[cfg_attr(not(windows), repr(C, packed(4)))]
 #[derive(Copy, Clone, Debug, Default)]
 pub struct VRControllerState_t {
     pub unPacketNum: u32,
@@ -588,8 +603,10 @@ const _: () = {
     );
     assert!(std::mem::offset_of!(IVRSystemFnTable, GetControllerState) == 33 * P);
     assert!(std::mem::offset_of!(IVRSystemFnTable, TriggerHapticPulse) == 35 * P);
-    assert!(std::mem::size_of::<VRControllerState_t>() == 64);
-    assert!(std::mem::offset_of!(VRControllerState_t, ulButtonPressed) == 8);
+    assert!(
+        std::mem::offset_of!(VRControllerState_t, ulButtonPressed)
+            == if cfg!(windows) { 8 } else { 4 }
+    );
     assert!(std::mem::size_of::<TrackedDevicePose_t>() == 80);
     assert!(std::mem::size_of::<VROverlayIntersectionParams_t>() == 28);
     assert!(std::mem::size_of::<VROverlayIntersectionResults_t>() == 36);
@@ -775,9 +792,14 @@ pub struct IVRCompositorFnTable {
     ) -> u32, // 42
 }
 
-/// `Compositor_FrameTiming` (natural alignment: no #pragma pack in the
-/// header for it). `m_nSize` must be set before the call.
-#[repr(C)]
+/// `Compositor_FrameTiming`. `m_nSize` must be set before the call.
+/// openvr.h packs this with pack(4) on Linux/macOS ("originally defined
+/// mis-packed on Linux, preserved for compatibility") and naturally on
+/// Windows; reading it with the Windows layout on Linux shifted every
+/// field after the first u64/double (laser clicks went nowhere on a
+/// Steam Frame).
+#[cfg_attr(windows, repr(C))]
+#[cfg_attr(not(windows), repr(C, packed(4)))]
 #[derive(Clone, Copy)]
 #[allow(non_snake_case)]
 pub struct Compositor_FrameTiming {
@@ -836,7 +858,7 @@ const _: () = {
     assert!(std::mem::offset_of!(Compositor_FrameTiming, m_flClientFrameIntervalMs) == 56);
     assert!(std::mem::offset_of!(Compositor_FrameTiming, m_HmdPose) == 96);
     assert!(std::mem::offset_of!(Compositor_FrameTiming, m_flTransferLatencyMs) == 184);
-    assert!(std::mem::size_of::<Compositor_FrameTiming>() == 192);
+    assert!(std::mem::size_of::<Compositor_FrameTiming>() == if cfg!(windows) { 192 } else { 188 });
 };
 
 // ── IVRChaperone_004 / IVRChaperoneSetup_006 (playspace) ──────────────

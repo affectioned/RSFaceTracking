@@ -319,12 +319,9 @@ impl Listener {
     }
 
     fn problem(&self) -> Option<String> {
-        self.error.as_ref().map(|_| {
-            format!(
-                "{}: port {} is taken (is VRCFaceTracking still running?)",
-                self.what, self.port
-            )
-        })
+        self.error
+            .as_ref()
+            .map(|_| crate::porttaken::message(self.what, self.port))
     }
 }
 

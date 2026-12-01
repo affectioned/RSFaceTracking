@@ -32,12 +32,7 @@ impl EtvrIo {
             }
             Err(e) => {
                 tracing::warn!("EyeTrackVR: binding UDP {port}: {e}");
-                (
-                    None,
-                    Some(format!(
-                        "EyeTrackVR: port {port} is taken (is VRCFaceTracking still running?)"
-                    )),
-                )
+                (None, Some(crate::porttaken::message("EyeTrackVR", port)))
             }
         };
         EtvrIo {
