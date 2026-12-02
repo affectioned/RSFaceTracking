@@ -1,7 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
-  <rect x="8" y="8" width="1008" height="1008" rx="232" fill="#0B0B0D"/>
-  <rect x="9.5" y="9.5" width="1005" height="1005" rx="230.5" fill="none" stroke="#2A2A2F" stroke-width="3"/>
-  <path d="M190 420 Q440 190 690 420 Q440 650 190 420 Z" fill="none" stroke="#E88FA2" stroke-opacity="0.4" stroke-width="40" stroke-linejoin="round"/>
-  <path d="M334 604 Q584 374 834 604 Q584 834 334 604 Z" fill="#0B0B0D" stroke="#E88FA2" stroke-width="40" stroke-linejoin="round"/>
-  <circle cx="584" cy="604" r="72" fill="#E88FA2"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024.0 1024.0">
+  <rect x="8.0" y="8.0" width="1008.0" height="1008.0" rx="232.0" fill="#0B0B0D"/>
+  <rect x="9.5" y="9.5" width="1005.0" height="1005.0" rx="230.5" fill="none" stroke="#2A2A2F" stroke-width="3.0"/>
+  <path d="M153.6 512.0 A416.0 416.0 0 0 1 870.4 512.0 A416.0 416.0 0 0 1 153.6 512.0 Z M378.9 512.0 a133.1 133.1 0 1 0 266.2 0 a133.1 133.1 0 1 0 -266.2 0 Z" fill="#E88FA2" fill-rule="evenodd"/>
+  <circle cx="512.0" cy="512.0" r="66.6" fill="#E88FA2"/>
 </svg>
