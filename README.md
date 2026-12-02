@@ -108,7 +108,7 @@ tests on recorded-format sample data, and should work.
 Quit VRCFaceTracking first: both listen on the same ports.
 
 On Linux, only the sources that arrive over the network work: see
-[Linux](#linux-untested-testers-wanted).
+[Linux](#linux-testers-wanted).
 
 ## Starting it
 
@@ -190,115 +190,25 @@ Releases: [docs/RELEASING.md](docs/RELEASING.md) (tag, notes, in-app updates).
 Run it once with SteamVR running: it registers itself and starts with
 SteamVR from then on.
 
-## Linux (untested, testers wanted)
+## Linux (testers wanted)
 
-RSFaceTracking runs on desktop Linux (x86_64) with SteamVR. It builds and
-passes its tests in CI and was tried on a Steam Frame's own SteamVR (it
-connects, registers and shows its dashboard tab), but nobody has used it
-on a Linux PC with a headset yet, so please report what you find.
-
-**Not on the Steam Frame itself.** Run RSFaceTracking on the PC that runs
-VRChat, not natively on the headset: VRChat doesn't run on the Frame, and
-Babble's runtime on the Frame already sends your eyes to the PC (the Steam
-Frame link). There's no ARM build for that reason.
-
-**Which sources work**
-
-| Works on Linux | Windows only (shown as "Windows only" on the Sources tab) |
-|---|---|
-| Steam Frame (Babble Frame Runtime link, UDP 6767) | Bigscreen Beyond 2e (Windows shared memory) |
-| Babble OSC (UDP 8888) | Meta Quest Pro through Virtual Desktop (Windows shared memory) |
-| Meta Quest Pro / PICO through ALVR (UDP 41463) | HTC Vive: SRanipal and Vive Streaming (HTC's DLLs) |
-| Meta Quest Pro through Steam Link (OSC, UDP 9015) | PlayStation VR2 (PSVR2 Toolkit, a Windows library) |
-| EyeTrackVR OSC (UDP 8889; its shared-memory gaze option is Windows only) | Varjo (`VarjoLib.dll`) |
-| iPhone iFacialMocap and Live Link Face, Android MeowFace, webcam through VMC | |
-| Pimax through BrokenEye (TCP 127.0.0.1:5555): only if something serves that port on Linux, e.g. BrokenEye under Wine / Proton | |
-| PICO's own UDP ports (29765 / 29763): PICO Connect is Windows software, so only if something sends those packets here | |
-
-The Windows-only sources aren't started on Linux, even if a settings file
-turns them on.
-
-**Requirements**
-
-- x86_64 Linux with SteamVR (Steam) installed and working with your
-  headset (for the dashboard tab; the desktop window needs no SteamVR)
-- A Vulkan driver (Mesa RADV / ANV or NVIDIA) and `libvulkan.so.1`
-- An X11 or Wayland session for the window. Without either, RSFaceTracking
-  still runs (bridge and dashboard tab), just without a window
-- `xdg-open` for the *Report a problem* / *Release page* / log-folder
-  buttons
-- A firewall (ufw, firewalld) must allow incoming UDP on the ports of the
-  phone sources you use (49983, 11111, 12345) and mDNS (UDP 5353) for
-  finding VRChat
-
-**Get it**
-
-Download `RSFaceTracking-<tag>-linux-x64.tar.gz` from the
+Runs on a Linux PC (x86_64) with SteamVR, on the PC that runs VRChat. Not
+on the Steam Frame itself: VRChat doesn't run there, and Babble's runtime on
+the Frame already sends your eyes to the PC. Get it with
+[RSVR Setup](https://github.com/rsvr-apps/RSVR-Setup/releases), or download
+`-linux-x64` from the
 [releases](https://github.com/rsvr-apps/RSFaceTracking/releases), unpack it
-anywhere you want to keep it (the in-app updater replaces the binary where
-it sits, so pick a folder you own), or build it: `cargo build --release`
-gives `target/release/rsfacetracking`. The tarball also carries
-`libopenvr_api.so` (Valve's OpenVR client library, BSD-3-Clause); keep it
-next to the binary. Without it RSFaceTracking looks for the library on the
-system and in SteamVR's runtime folder
-(`~/.config/openvr/openvrpaths.vrpath` → `bin/linux64`).
+and run `./rsfacetracking`.
 
-**First run**
-
-1. Start SteamVR with your headset (or skip it: the window works alone).
-2. Run `./rsfacetracking` once from a terminal (so you see any error). The
-   window opens. With SteamVR running it also registers itself, which
-   makes SteamVR start it from then on (SteamVR › Settings › Startup /
-   Shutdown can turn that off), and an RSFaceTracking tab appears in the
-   SteamVR dashboard.
-3. If something is wrong, `~/.config/RSFaceTracking/rsfacetracking.log`
-   says what (set `RUST_LOG=debug` for more). Please attach it to an
-   issue.
-
-**Where things are**
-
-| | |
-|---|---|
-| Settings, log, SteamVR files | `~/.config/RSFaceTracking` (or `$XDG_CONFIG_HOME/RSFaceTracking`) |
-| Single-instance lock, show-window socket | `$XDG_RUNTIME_DIR/rsfacetracking.lock` and `rsfacetracking.sock` (else the config folder) |
-| App manifest | `~/.config/RSFaceTracking/steamvr/rsfacetracking.vrmanifest` (points at the binary's current path: if you move it, run it once more with SteamVR running) |
-| VRChat's avatar files (fallback when OSCQuery isn't found) | in VRChat's Proton prefix: `…/steamapps/compatdata/438100/pfx/drive_c/users/steamuser/AppData/LocalLow/VRChat/VRChat/OSC`, in any Steam library |
-
-**How it differs from Windows**
-
-- **One GPU device for the window and the dashboard.** It's a Vulkan
-  device made when RSFaceTracking starts, on your discrete GPU (override:
-  `RSF_GPU=<part of the GPU's name>`; the log lists them), able to present
-  to the window and with the extensions SteamVR needs for textures
-  (external memory and semaphores) switched on whenever the driver has
-  them. SteamVR's exact list is only known once it's running, so when it
-  connects the log says what it asked for; if the device lacks something
-  (or the headset is on another GPU) the dashboard tab is skipped, with
-  the reason in the log and the window unaffected. `RSF_VK_INSTANCE_EXTENSIONS`
-  and `RSF_VK_DEVICE_EXTENSIONS` (space separated) add extensions to ask for.
-- **Starting and quitting with SteamVR** works as on Windows: SteamVR
-  starts it, and it quits when SteamVR does. SteamVR counts as running
-  while a process named `vrserver` exists (its server; the name is taken
-  from SteamVR's public file layout, so a different name on your install
-  would show up as "no SteamVR yet" in the log).
-- **A second launch** knocks on a Unix socket the running copy listens on
-  and brings its window to the front. Wayland compositors don't let a
-  window raise itself, so there it asks for attention (the desktop
-  highlights it) instead.
-- Updates: the same automatic, next-start install, from the bare
-  `RSFaceTracking-<tag>-linux-x64` release asset (SHA-256 checked); the
-  file is replaced in place, so the folder must be writable.
-
-**Known gaps**
-
-- Untested on hardware: the Vulkan device on each GPU vendor, the window on
-  X11 and on Wayland, the dashboard texture, SteamVR registration and
-  auto-launch, the dashboard laser input, and the updater.
-- Flatpak / sandboxed Steam may hide `~/.config/openvr`, `/proc` or the
-  Vulkan device from SteamVR's apps.
-- SteamVR starts it with its own runtime libraries on `LD_LIBRARY_PATH`;
-  if the window fails to open only when started by SteamVR, say so.
-- aarch64 and 32-bit Linux aren't built.
+- **Works on Linux:** Steam Frame (Babble), Babble OSC, EyeTrackVR, Quest
+  Pro / PICO through ALVR or Steam Link, iPhone, Android and webcam.
+- **Windows only:** Bigscreen Beyond 2e, Quest Pro through Virtual Desktop,
+  HTC Vive, PS VR2, Varjo and Pimax (BrokenEye). The Sources tab says so.
+- **Firewall:** allow incoming UDP for the phone sources you use (49983,
+  11111, 12345) and mDNS (5353) so VRChat is found.
+- **Something wrong?** Attach `~/.config/RSFaceTracking/rsfacetracking.log`
+  to your report.
+- **Build from source:** `cargo build --release`.
 
 ## Layout
 
