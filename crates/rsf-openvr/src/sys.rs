@@ -379,11 +379,15 @@ pub struct IVRSystemFnTable {
         pTrackedDevicePoseArray: *mut TrackedDevicePose_t,
         unTrackedDevicePoseArrayCount: u32,
     ), // 11
-    pub _pad_00b: [*const c_void; 1], // 12 ResetSeatedZeroPose
     pub GetSeatedZeroPoseToStandingAbsoluteTrackingPose:
-        unsafe extern "system" fn() -> HmdMatrix34_t, // 13
-    pub GetRawZeroPoseToStandingAbsoluteTrackingPose: unsafe extern "system" fn() -> HmdMatrix34_t, // 14
-    pub _pad_00c: [*const c_void; 2], // 15..=16
+        unsafe extern "system" fn() -> HmdMatrix34_t, // 12
+    pub GetRawZeroPoseToStandingAbsoluteTrackingPose: unsafe extern "system" fn() -> HmdMatrix34_t, // 13
+    pub _pad_00c: [*const c_void; 1], // 14 GetSortedTrackedDeviceIndicesOfClass
+    /// How much the device is in use (EDeviceActivityLevel): standby / idle
+    /// while nobody wears the headset.
+    pub GetTrackedDeviceActivityLevel:
+        unsafe extern "system" fn(unDeviceId: TrackedDeviceIndex_t) -> i32, // 15
+    pub _pad_00d: [*const c_void; 1], // 16 ApplyTransform
     pub GetTrackedDeviceIndexForControllerRole:
         unsafe extern "system" fn(unDeviceType: ETrackedControllerRole) -> TrackedDeviceIndex_t, // 17
     pub GetControllerRoleForTrackedDeviceIndex:
@@ -588,16 +592,17 @@ const _: () = {
         std::mem::offset_of!(
             IVRSystemFnTable,
             GetSeatedZeroPoseToStandingAbsoluteTrackingPose
-        ) == 13 * P
+        ) == 12 * P
     );
     assert!(
         std::mem::offset_of!(
             IVRSystemFnTable,
             GetRawZeroPoseToStandingAbsoluteTrackingPose
-        ) == 14 * P
+        ) == 13 * P
     );
     assert!(std::mem::offset_of!(IVRSystemFnTable, GetTimeSinceLastVsync) == 5 * P);
     assert!(std::mem::offset_of!(IVRSystemFnTable, GetDeviceToAbsoluteTrackingPose) == 11 * P);
+    assert!(std::mem::offset_of!(IVRSystemFnTable, GetTrackedDeviceActivityLevel) == 15 * P);
     assert!(
         std::mem::offset_of!(IVRSystemFnTable, GetTrackedDeviceIndexForControllerRole) == 17 * P
     );
