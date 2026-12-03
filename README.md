@@ -65,6 +65,9 @@ work unchanged:
 - **Avatars with VRChat's native face tracking** get VRChat's
   `/tracking/face/v1` data
 - **Avatars without any** still get VRChat's built-in eye tracking
+- Several trackers at once: pick which one drives the eyes and which the
+  face (Sources), or leave it on Automatic
+- **Eye movement** (Settings) sets how far your avatar's eyes turn
 - AFK rests your eyes; a tracker that stops sending goes back to neutral
 - Finds VRChat and your current avatar on its own (OSCQuery), so it doesn't
   take port 9001 from other OSC apps
@@ -193,8 +196,8 @@ SteamVR from then on.
 ## Linux (testers wanted)
 
 Runs on a Linux PC (x86_64) with SteamVR, on the PC that runs VRChat. Not
-on the Steam Frame itself: VRChat doesn't run there, and Babble's runtime on
-the Frame already sends your eyes to the PC. Get it with
+on the Steam Frame itself yet, where VRChat's standalone version runs: for
+PC VRChat, Babble's runtime on the Frame sends your eyes to the PC. Get it with
 [RSVR Setup](https://github.com/rsvr-apps/RSVR-Setup/releases), or download
 `-linux-x64` from the
 [releases](https://github.com/rsvr-apps/RSFaceTracking/releases), unpack it
@@ -237,5 +240,6 @@ required notice.
 
 Bundled third-party assets keep their own licences:
 
-- Fonts: Inter, SIL Open Font License (`crates/rsf-app/fonts/`)
+- Fonts: Inter, SIL Open Font License (`crates/rsf-app/fonts/`); other
+  scripts use the system's installed fonts
 - Icons: [Tabler Icons](https://tabler.io/icons), MIT (`crates/rsf-app/icons/`)

@@ -222,6 +222,10 @@ pub struct Tracking {
     pub left: Eye,
     pub right: Eye,
     pub shapes: [f32; SHAPES],
+    /// The gaze value that means "eyes turned as far as they go" for
+    /// VRChat's native blob, whose EyeLook keys are strengths 0..1
+    /// (sources use different gaze units: see `Source::full_gaze`).
+    pub full_gaze: f32,
 }
 
 impl Default for Tracking {
@@ -230,6 +234,7 @@ impl Default for Tracking {
             left: Eye::default(),
             right: Eye::default(),
             shapes: [0.0; SHAPES],
+            full_gaze: 1.0,
         }
     }
 }
@@ -256,19 +261,20 @@ impl Tracking {
     /// (and VRCFaceTracking writes it).
     pub fn native_blob(&self) -> [u8; 102] {
         let b = |v: f32| (v.clamp(0.0, 1.0) * 255.0) as u8;
+        let look = |v: f32| b(v / self.full_gaze.max(0.1));
         let (l, r) = (&self.left, &self.right);
         let mut out = [0u8; 102];
         // Right eye: look out / in / up / down, closed.
-        out[0] = b(r.gaze[0]);
-        out[1] = b(-r.gaze[0]);
-        out[2] = b(r.gaze[1]);
-        out[3] = b(-r.gaze[1]);
+        out[0] = look(r.gaze[0]);
+        out[1] = look(-r.gaze[0]);
+        out[2] = look(r.gaze[1]);
+        out[3] = look(-r.gaze[1]);
         out[8] = b(1.0 - r.openness);
         // Left eye: mirrored horizontally.
-        out[4] = b(-l.gaze[0]);
-        out[5] = b(l.gaze[0]);
-        out[6] = b(l.gaze[1]);
-        out[7] = b(-l.gaze[1]);
+        out[4] = look(-l.gaze[0]);
+        out[5] = look(l.gaze[0]);
+        out[6] = look(l.gaze[1]);
+        out[7] = look(-l.gaze[1]);
         out[9] = b(1.0 - l.openness);
         // Pupils: 0..10 mm split around 5 mm into dilate / constrict.
         let (rp, lp) = (pupil_weight(r.pupil_mm), pupil_weight(l.pupil_mm));

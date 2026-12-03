@@ -4,7 +4,7 @@
 //! alarms: someone without that headset shouldn't see red for it.
 
 use crate::settings::Sources;
-use rsf_core::bridge::Source;
+use rsf_core::bridge::{Bridge, Source};
 use rsf_core::tracking::{Touched, Tracking};
 use std::path::PathBuf;
 
@@ -156,15 +156,10 @@ impl More {
     }
 
     /// Read every source; the sources that sent something this tick.
-    pub fn poll(&mut self, t: &mut Tracking, now: f64) -> Vec<(Source, Touched)> {
-        let mut out = Vec::new();
+    pub fn poll(&mut self, b: &mut Bridge, now: f64) {
         for (src, p) in &mut self.sources {
-            let touched = p.poll(t, now);
-            if touched.any() {
-                out.push((*src, touched));
-            }
+            b.read(*src, now, |t| p.poll(t, now));
         }
-        out
     }
 
     /// Problems first, else setup hints, per source.

@@ -511,19 +511,90 @@ fn settings_page(ui: &mut egui::Ui, s: &mut Settings) {
             });
             note(ui, "Steadies held expressions (smiles, brows, cheeks); the mouth stays quick so it keeps up with your voice. Light suits most people; more helps with a phone or webcam.");
         });
+        card(&mut c[1], icons::EYE, "Eye movement", |ui| {
+            ui.horizontal(|ui| {
+                for p in [75, 100, 125, 150, 200] {
+                    let r = ui.selectable_value(&mut s.eye_movement, p, format!("{p}%"));
+                    track(ui, format!("Eye movement {p}"), r);
+                }
+            });
+            note(ui, "How far your avatar's eyes turn. Raise it if they barely move, lower it if they go too far.");
+        });
+    });
+}
+
+/// Which source drives the eyes (or the face): Automatic, or one only.
+fn source_picker(
+    ui: &mut egui::Ui,
+    ic: egui::ImageSource<'static>,
+    title: &str,
+    pick: &mut Option<Source>,
+    now: Option<Source>,
+) {
+    card(ui, ic, title, |ui| {
+        let text = match (*pick, now) {
+            (Some(p), _) => p.label().to_string(),
+            (None, Some(n)) => format!("Automatic: {}", n.label()),
+            (None, None) => "Automatic".to_string(),
+        };
+        let r = egui::ComboBox::from_id_source(title)
+            .selected_text(text)
+            .width(280.0)
+            .height(320.0)
+            .show_ui(ui, |ui| {
+                let r = ui.selectable_value(pick, None, "Automatic");
+                track(ui, format!("{title}: Automatic"), r);
+                for s in Source::ALL {
+                    let r = ui.selectable_value(pick, Some(s), s.label());
+                    track(ui, format!("{title}: {}", s.label()), r);
+                }
+            });
+        track(ui, title, r.response);
+        note(
+            ui,
+            match (*pick, now) {
+                (Some(_), None) => {
+                    "Nothing from this source yet. Pick Automatic to use whatever is sending."
+                }
+                _ => "Only matters when several sources send at once.",
+            },
+        );
     });
 }
 
 fn sources_page(ui: &mut egui::Ui, s: &mut Settings, st: &Status) {
-    let live = |src: Source| st.source == Some(src);
+    let used = |src: Source| st.eye_source == Some(src) || st.face_source == Some(src);
+    // What a source's card says about it; false when it isn't sending.
+    let sending = |ui: &mut egui::Ui, src: Source| {
+        if used(src) {
+            ui.label(RichText::new("Connected").color(ACCENT));
+        } else if st.sending.contains(&src) {
+            ui.label(body_muted("Sending, but another source is in use"));
+        }
+        used(src) || st.sending.contains(&src)
+    };
+    ui.columns(2, |c| {
+        source_picker(
+            &mut c[0],
+            icons::EYE,
+            "Eyes from",
+            &mut s.eye_source,
+            st.eye_source,
+        );
+        source_picker(
+            &mut c[1],
+            icons::STATUS,
+            "Face from",
+            &mut s.face_source,
+            st.face_source,
+        );
+    });
     ui.columns(2, |c| {
         device_card(&mut c[0], Device::SteamFrame, icons::FRAME, "Steam Frame", |ui| {
             let r = ui.checkbox(&mut s.sources.frame, "Babble eye tracking (Babble Frame Runtime)");
             track(ui, "Frame", r);
             note(ui, "Babble's default VRCFaceTracking output connects here by itself. Quit VRCFaceTracking first: both can't listen at once.");
-            if live(Source::Frame) {
-                ui.label(RichText::new("Connected").color(ACCENT));
-            }
+            sending(ui, Source::Frame);
         });
         card(&mut c[0], icons::WIFI, "Babble OSC", |ui| {
             let r = ui.checkbox(&mut s.sources.babble_osc, "Listen for Babble OSC");
@@ -533,6 +604,7 @@ fn sources_page(ui: &mut egui::Ui, s: &mut Settings, st: &Status) {
                 ui.add(egui::DragValue::new(&mut s.sources.babble_port).clamp_range(1024..=65535));
             });
             note(ui, "Desktop Baballonia, or the Frame's \"Babble OSC\" output.");
+            sending(ui, Source::BabbleOsc);
         });
         device_card(&mut c[1], Device::Beyond, icons::HEADSET, "Bigscreen Beyond 2e", |ui| {
             if !cfg!(windows) {
@@ -541,17 +613,14 @@ fn sources_page(ui: &mut egui::Ui, s: &mut Settings, st: &Status) {
             let r = ui.checkbox(&mut s.sources.beyond, "Beyond eye tracking");
             track(ui, "Beyond", r);
             note(ui, "In the Bigscreen Beyond eye-tracking app, turn on the VRCFT output and turn off VRChat OSC.");
-            if live(Source::Beyond) {
-                ui.label(RichText::new("Connected").color(ACCENT));
-            }
+            sending(ui, Source::Beyond);
         });
     });
     // More headsets: one card per family.
     // Shown right under the source's own checkbox, so it doesn't repeat
     // the source's name (tester: the card read as duplicated).
     let state = |ui: &mut egui::Ui, src: Source| {
-        if live(src) {
-            ui.label(RichText::new("Connected").color(ACCENT));
+        if sending(ui, src) {
         } else if let Some((_, n)) = st.notes.iter().find(|(s, _)| *s == src) {
             ui.label(RichText::new(n).size(SIZE_CAPTION).color(FG_MUTED));
         }
@@ -1106,6 +1175,21 @@ mod tests {
                 self.frame(vec![]);
                 hit_rect(&self.ctx, name).is_some()
             }
+        }
+
+        #[test]
+        fn eye_source_and_movement_are_picked_by_laser() {
+            let mut r = Rig::new();
+            r.click("Sources");
+            r.click("Eyes from");
+            r.click("Eyes from: Babble OSC");
+            assert_eq!(r.s.eye_source, Some(Source::BabbleOsc));
+            assert_eq!(r.s.face_source, None);
+            r.click("Settings");
+            r.click("Eye movement 150");
+            assert_eq!(r.s.eye_movement, 150);
+            let text = toml::to_string_pretty(&r.s).unwrap();
+            assert_eq!(toml::from_str::<Settings>(&text).unwrap(), r.s);
         }
 
         #[test]

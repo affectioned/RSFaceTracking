@@ -1961,6 +1961,7 @@ checksum = "3cd14fd5e3b777a7422cca79358c57a8f6e3a703d9ac187448d0daf220c2407f"
 name = "rsf-app"
 version = "0.1.0"
 dependencies = [
+ "ab_glyph",
  "anyhow",
  "ash",
  "d3d12",
@@ -1968,6 +1969,7 @@ dependencies = [
  "egui-wgpu",
  "egui-winit",
  "egui_extras",
+ "memmap2",
  "png",
  "pollster",
  "rsf-core",

@@ -95,6 +95,11 @@ impl Default for Sources {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// Use only this source for the eyes / the face; unset = automatic.
+    pub eye_source: Option<rsf_core::bridge::Source>,
+    pub face_source: Option<rsf_core::bridge::Source>,
+    /// How far the avatar's eyes move, percent of what the tracker says.
+    pub eye_movement: u32,
     pub sources: Sources,
     /// VRChat's OSC input port.
     pub vrchat_port: u16,
@@ -192,6 +197,9 @@ impl Default for Settings {
         Settings {
             sources: Sources::default(),
             vrchat_port: 9000,
+            eye_source: None,
+            face_source: None,
+            eye_movement: 100,
             smoothing: Default::default(),
             face_smoothing: rsf_core::smooth::Smoothing::Light,
             updates: UpdatesCfg::default(),

@@ -29,6 +29,9 @@ egui_extras.workspace = true
 wgpu.workspace = true
 pollster.workspace = true
 png = "0.17"
+# System fallback fonts: check they parse (egui's own version), map them.
+ab_glyph = "0.2"
+memmap2 = "0.9"
 rsf-osc.workspace = true
 rsf-core.workspace = true
 rsf-vrchat.workspace = true
@@ -40,6 +43,7 @@ d3d12 = "0.19"
 winapi = { version = "0.3", features = ["d3d12", "dxgi", "dxgitype", "dxgiformat", "unknwnbase"] }
 windows = { workspace = true, features = [
     "Win32_System_Threading",
+    "Win32_Globalization",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_Security",
     "Win32_System_Memory",

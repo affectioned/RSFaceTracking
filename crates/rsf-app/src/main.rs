@@ -30,6 +30,7 @@ mod settings;
 mod sranipal_io;
 mod steady;
 mod steamvr_icons;
+mod sysfonts;
 mod theme;
 mod ui;
 mod update;
@@ -293,6 +294,8 @@ fn screenshots(dir: &Path) -> Result<()> {
     let g = gpu::Gpu::new()?;
     let mut st = engine::Status {
         source: Some(Source::Frame),
+        eye_source: Some(Source::Frame),
+        sending: vec![Source::Frame],
         frame: Some("Steam Frame".into()),
         vrchat: true,
         avatar: Some("Demo avatar".into()),

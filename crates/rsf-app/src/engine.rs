@@ -17,6 +17,11 @@ use tracing::{info, warn};
 #[derive(Clone, Debug, Default)]
 pub struct Status {
     pub source: Option<Source>,
+    /// Which source drives the eyes and which the face.
+    pub eye_source: Option<Source>,
+    pub face_source: Option<Source>,
+    /// Every source that is sending, in use or not.
+    pub sending: Vec<Source>,
     /// The Steam Frame's name while its link is up.
     pub frame: Option<String>,
     /// VRChat's OSCQuery was found.
@@ -93,7 +98,6 @@ fn run(settings: Settings, status: Shared, stop: Arc<AtomicBool>) {
     // Bigscreen's client only exists (and shares memory) on Windows.
     let beyond_on = cfg!(windows) && settings.sources.beyond;
     let mut more = crate::more::More::new(&settings.sources);
-    let mut face_at: Option<f64> = None;
     let mut last_notes = Instant::now() - Duration::from_secs(10);
     let mut notes = Vec::new();
 
@@ -102,6 +106,9 @@ fn run(settings: Settings, status: Shared, stop: Arc<AtomicBool>) {
     let mut bridge = Bridge::default();
     bridge.smoother = rsf_core::smooth::EyeSmoother::new(settings.smoothing);
     bridge.face_smoother = rsf_core::smooth::FaceSmoother::new(settings.face_smoothing);
+    bridge.want_eyes = settings.eye_source;
+    bridge.want_face = settings.face_source;
+    bridge.gaze_gain = settings.eye_movement as f32 / 100.0;
     let (avatar_tx, avatar_rx) = mpsc::channel::<Avatar>();
     // Polling VRChat for the avatar id: answers, one poll at a time.
     let (id_tx, id_rx) = mpsc::channel::<String>();
@@ -110,7 +117,7 @@ fn run(settings: Settings, status: Shared, stop: Arc<AtomicBool>) {
     // The avatar we last asked for, and when (a failed read retries).
     let mut asked: Option<(String, Instant)> = None;
     let mut found_vrchat = false;
-    let mut last_live = None;
+    let mut last_live = (None, None);
     let mut last_config_check = Instant::now() - Duration::from_secs(10);
     let mut last_query = Instant::now() - Duration::from_secs(10);
     let t0 = Instant::now();
@@ -161,19 +168,15 @@ fn run(settings: Settings, status: Shared, stop: Arc<AtomicBool>) {
         // ── Bigscreen Beyond 2e (shared memory).
         if beyond_on {
             if let Some(block) = beyond.read(now) {
-                if rsf_core::beyond::apply(&mut bridge.tracking, &block) {
-                    bridge.eyes_from(Source::Beyond, now);
-                }
+                bridge.read(Source::Beyond, now, |t| rsf_core::tracking::Touched {
+                    eyes: rsf_core::beyond::apply(t, &block),
+                    face: false,
+                });
             }
         }
 
         // ── Every other headset (Quest, PICO, HTC, PS VR2, Pimax, Varjo, ETVR).
-        for (src, touched) in more.poll(&mut bridge.tracking, now) {
-            bridge.eyes_from(src, now);
-            if touched.face {
-                face_at = Some(now);
-            }
-        }
+        more.poll(&mut bridge, now);
         if last_notes.elapsed() > Duration::from_millis(500) {
             last_notes = Instant::now();
             notes = more.notes();
@@ -247,16 +250,16 @@ fn run(settings: Settings, status: Shared, stop: Arc<AtomicBool>) {
             let _ = out.send_to(&packet, vrchat_out);
         }
 
-        let live = bridge.live_source(now);
+        let live = (bridge.eyes, bridge.face);
         if live != last_live {
-            match live {
-                Some(src) => info!("eye data flowing from {src:?}"),
-                None => info!("no eye data (tracker quiet)"),
-            }
+            info!("tracking: eyes from {:?}, face from {:?}", live.0, live.1);
             last_live = live;
         }
         if let Ok(mut st) = status.lock() {
-            st.source = live;
+            st.source = live.0.or(live.1);
+            st.eye_source = live.0;
+            st.face_source = live.1;
+            st.sending = bridge.sending();
             st.frame = link.session.as_ref().map(|s| s.name.clone());
             st.vrchat = found_vrchat;
             st.avatar = bridge.avatar.as_ref().map(|a| {
@@ -273,7 +276,7 @@ fn run(settings: Settings, status: Shared, stop: Arc<AtomicBool>) {
             st.tracking = bridge.calm.clone();
             st.problems = problems.clone();
             st.notes = notes.clone();
-            st.face = live.is_some() && face_at.is_some_and(|t| now - t < 3.0);
+            st.face = live.1.is_some();
         }
 
         // 100 Hz.
@@ -292,13 +295,13 @@ fn run(settings: Settings, status: Shared, stop: Arc<AtomicBool>) {
 }
 
 fn apply_babble(bridge: &mut Bridge, source: Source, msgs: &[rsf_osc::Message], now: f64) {
-    let mut touched = rsf_core::tracking::Touched::default();
-    for m in msgs {
-        touched |= rsf_core::babble::apply(&mut bridge.tracking, m);
-    }
-    if touched.any() {
-        bridge.eyes_from(source, now);
-    }
+    bridge.read(source, now, |t| {
+        let mut touched = rsf_core::tracking::Touched::default();
+        for m in msgs {
+            touched |= rsf_core::babble::apply(t, m);
+        }
+        touched
+    });
 }
 
 /// Read an avatar in the background (HTTP can take a moment).
